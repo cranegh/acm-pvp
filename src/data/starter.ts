@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import {asProblem, requireProblem} from './identity'
+
+// A small, hand-selected set of references for offline use. Difficulty is on the
+// original site's scale. Avoid inventing ratings for ABC. The catalog takes precedence.
+const references: [string,string,number|null,string][] = [
+  ['CF4A','Watermelon',800,'数学'],
+  ['CF71A','Way Too Long Words',800,'字符串'],
+  ['CF231A','Team',800,'模拟'],
+  ['CF158A','Next Round',800,'模拟'],
+  ['CF339A','Helpful Maths',800,'排序 字符串'],
+  ['CF160A','Twins',900,'贪心 排序'],
+  ['CF230A','Dragons',1000,'贪心 排序'],
+  ['CF363B','Fence',1100,'前缀和'],
+  ['CF706B','Interesting drink',1100,'二分查找 排序'],
+  ['CF474B','Worms',1200,'二分查找 前缀和'],
+  ['CF1613C','Poisoned Dagger',1200,'二分答案'],
+  ['CF1399C','Boats Competition',1200,'双指针 枚举'],
+  ['CF189A','Cut Ribbon',1300,'动态规划'],
+  ['CF279B','Books',1400,'双指针 前缀和'],
+  ['CF1201C','Maximum Median',1400,'二分答案 贪心'],
+  ['CF670D1','Magic Powder - 1',1400,'二分答案'],
+  ['CF520B','Two Buttons',1400,'BFS 贪心'],
+  ['CF295A','Greg and Array',1400,'差分'],
+  ['CF455A','Boredom',1500,'动态规划'],
+  ['CF580C','Kefa and Park',1500,'DFS 树'],
+  ['CF371C','Hamburgers',1600,'二分答案'],
+  ['CF977F','Consecutive Subsequence',1700,'动态规划'],
+  ['CF20C','Dijkstra?',1900,'最短路 Dijkstra'],
+  ['P1001','A+B Problem',1,'模拟'],
+  ['P1423','小玉在游泳',1,'模拟'],
+  ['P1047','校门外的树',2,'模拟 差分'],
+  ['P1059','明明的随机数',2,'排序'],
+  ['P2249','查找',2,'二分查找'],
+  ['P1102','A-B 数对',3,'双指针 二分查找'],
+  ['P1873','砍树',3,'二分答案'],
+  ['P2440','木材加工',3,'二分答案'],
+  ['P2678','跳石头',4,'二分答案 贪心'],
+  ['P1002','过河卒',2,'动态规划'],
+  ['P1048','采药',3,'背包 动态规划'],
+  ['P1141','01迷宫',4,'BFS 连通块'],
+  ['P3367','【模板】并查集',3,'并查集'],
+  ['P3374','【模板】树状数组 1',4,'树状数组'],
+  ['P3372','【模板】线段树 1',4,'线段树'],
+  ['P4779','【模板】单源最短路径（标准版）',4,'最短路 Dijkstra'],
+  ['abc081_a','Placing Marbles',null,'模拟'],
+  ['abc081_b','Shift only',null,'数学 模拟'],
+  ['abc083_b','Some Sums',null,'枚举'],
+  ['abc085_b','Kagami Mochi',null,'排序'],
+  ['abc085_c','Otoshidama',null,'枚举'],
+  ['abc086_c','Traveling',null,'数学'],
+  ['abc146_c','Buy an Integer',null,'二分答案'],
+  ['abc212_c','Min Difference',null,'二分查找 排序'],
+  ['abc231_c','Counting 2',null,'二分查找 排序'],
+  ['abc217_d','Cutting Woods',null,'平衡树'],
+  ['abc277_c','Ladder Takahashi',null,'DFS 图论'],
+  ['abc300_c','Cross',null,'枚举 模拟'],
+  ['abc300_d','AABCC',null,'素数 枚举'],
+  ['abc350_d','New Friends',null,'并查集'],
+  ['abc350_e','Toward 0',null,'记忆化搜索 期望'],
+  ['abc400_d','Takahashi the Wall Breaker',null,'最短路'],
+  ['dp_a','Frog 1',null,'动态规划'],
+  ['dp_b','Frog 2',null,'动态规划'],
+  ['dp_c','Vacation',null,'动态规划'],
+  ['dp_d','Knapsack 1',null,'背包 动态规划'],
+  ['dp_e','Knapsack 2',null,'背包 动态规划'],
+  ['dp_f','LCS',null,'动态规划 字符串'],
+  ['dp_g','Longest Path',null,'动态规划 拓扑排序'],
+]
+export const starterProblems=references.map(([id,title,difficulty,tags])=>
+  asProblem(requireProblem(id),title,difficulty,tags.split(' ')))
+const specificTags=new Map(starterProblems.map(p=>[p.id,p.tags]))
+export function supplementTags(id:string,tags:string[]) {
+  return [...new Set([...tags,...(specificTags.get(id)??[])])]
+}
+

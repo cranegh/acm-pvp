@@ -1,0 +1,30 @@
+.dlg-page,.dlg-sidebar,.dlg-chat{display:flex;flex-direction:column;min-width:0;min-height:0}
+.dlg-page{height:var(--page-height);min-height:620px}
+.dlg-layout{display:grid;grid-template-columns:clamp(174px,16vw,260px) minmax(0,1fr);gap:16px;flex:1;min-height:0}
+.dlg-sidebar{padding:12px;gap:14px}
+.dlg-history,.dlg-messages,.dlg-results{overflow:auto;min-height:0;flex:1}
+.dlg-thread,.dlg-session-item,.dlg-message{display:flex;gap:10px;align-items:flex-start;padding:10px;border-radius:10px}
+.dlg-thread{align-items:center;padding:6px}
+.dlg-thread:hover,.dlg-thread.active,.dlg-result:hover,.dlg-session-item{background:var(--accent-soft)}
+.dlg-thread-main,.dlg-result{background:none;color:inherit;border:none;display:grid;gap:4px;text-align:left;flex:1;min-width:0;overflow-wrap:anywhere;padding:6px}
+.dlg-thread-main span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dlg-thread-main small,.dlg-session-meta,.dlg-message-meta,.dlg-sendbar{font-size:12px}
+.dlg-toolbar,.dlg-composer{padding:14px 18px}
+.dlg-toolbar{border-bottom:1px solid var(--line)}
+.dlg-composer{border-top:1px solid var(--line)}
+.dlg-messages{padding:12px}
+.dlg-message{margin-bottom:10px}
+.dlg-avatar,.dlg-item-index{border-radius:10px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;width:32px;height:32px;flex:none}
+.dlg-bubble,.dlg-session-item-main{min-width:0;flex:1;overflow-wrap:anywhere}
+.dlg-user{background:var(--panel-2)}
+.dlg-message-meta,.dlg-session-meta{margin-bottom:8px}
+.dlg-actions,.dlg-page .row,.dlg-toolbar,.dlg-session-meta,.dlg-session-item-meta{display:flex;flex-wrap:wrap;gap:6px}
+.dlg-message-actions,.dlg-session,.dlg-sendbar,.dlg-session-item,.dlg-modal-actions{margin-top:10px}
+.dlg-input{display:block;width:100%;margin-top:10px;resize:vertical;max-height:150px}
+.dlg-welcome{display:grid;place-items:center;align-content:center;text-align:center;min-height:100%;gap:14px;padding:18px}
+.dlg-welcome>svg{color:var(--accent)}
+.dlg-results,.dlg-code-preview{max-height:44vh;overflow:auto}
+.dlg-result{width:100%;border-bottom:1px solid var(--line)}
+.dlg-error{color:var(--red)}
+.dlg-notice{color:var(--orange)}
+.dlg-files{max-width:220px}

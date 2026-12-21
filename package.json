@@ -1,0 +1,109 @@
+{
+  "name": "acm-pvp",
+  "version": "0.1.1",
+  "private": true,
+  "description": "本地算法竞赛训练、AI 教练与虚拟参赛评分",
+  "productName": "ACM PvP",
+  "author": "ACM PvP contributors",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "engines": {
+    "node": ">=24.12"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "start": "node scripts/start.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "check": "npm run typecheck && npm test && npm run build",
+    "smoke": "node scripts/smoke.mjs",
+    "pack": "npm run build && electron-builder --dir --publish never",
+    "dist:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never",
+    "dist:win": "npm run build && electron-builder --win zip --x64 --publish never"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "cheerio": "1.2.0",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "katex": "0.19.1",
+    "lucide-react": "1.94.0",
+    "playwright-core": "1.66.1",
+    "pngjs": "7.0.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "rehype-katex": "7.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "sharp": "0.35.6",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3",
+    "vite": "8.4.4",
+    "zod": "4.6.7"
+  },
+  "build": {
+    "appId": "org.acmpvp.desktop",
+    "electronVersion": "45.8.2",
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/icon.png",
+        "to": "resources/icon.png"
+      },
+      {
+        "from": "LICENSE",
+        "to": "ACM-PvP-LICENSE.txt"
+      },
+      {
+        "from": "src/vp/carrot",
+        "to": "licenses",
+        "filter": [
+          "*LICENSE*"
+        ]
+      },
+      {
+        "from": "dist/THIRD-PARTY.txt",
+        "to": "licenses/THIRD-PARTY.txt"
+      }
+    ],
+    "npmRebuild": false,
+    "asar": true,
+    "artifactName": "ACM-PvP-${version}-${os}-${arch}.${ext}",
+    "linux": {
+      "icon": "resources/icon.png",
+      "category": "Education",
+      "target": [
+        "AppImage"
+      ],
+      "executableName": "acm-pvp"
+    },
+    "win": {
+      "icon": "resources/icon.ico",
+      "signExecutable": false,
+      "target": [
+        "zip"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "license": "LICENSE"
+    }
+  }
+}
