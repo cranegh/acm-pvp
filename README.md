@@ -32,7 +32,7 @@ Codeforces 和 AtCoder 公开提交只需用户名。AtCoder 的部分虚拟赛�
 
 使用 Node.js 24.12+ 和 npm，依次运行 npm ci、npm run check、npm start。开发模式运行 npm run dev。构建后运行 npm run smoke 可用临时用户目录检查桌面导航和一次卡点记录。Linux 桌面测试需要 X11，测试进程单独关闭 Chromium 沙箱。发行构建使用 npm run dist:win 或 npm run dist:linux。
 
-从 src/coach/dialogue.ts 阅读教练对话流程，再看 tools.ts 的工具边界、evidence.ts 的画像和 recommend.ts 的选题。src/data 负责提交与代码，src/vp 负责榜单和训练分，src/main 负责数据库、模型和进程通信。docs 保存需求决策和上游调研。
+从 src/coach/dialogue.ts 阅读教练对话流程，再看 tools.ts 的工具边界、evidence.ts 的画像和 recommend.ts 的选题。src/data 负责提交与代码，src/vp 负责榜单和训练分，src/main 负责数据库、模型和进程通信。
 
 ## 许可
 
