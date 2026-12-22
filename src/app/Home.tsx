@@ -4,6 +4,7 @@ import {ArrowRight,CalendarDays,Check,CheckCircle2,ChevronRight,Clock3,FileCode2
 import {api,toast,useRevision,type PageProps,type SettingsView} from '../shared/ui'
 import type {DataSummary} from '../data/api'
 import type {VPRating} from '../vp/api'
+import {ratingBand} from '../vp/rating'
 import type {TrainingSet} from '../coach/api'
 import {platformName} from '../shared/types'
 import './home.css'
@@ -53,16 +54,22 @@ function Track(){
   </svg>
 }
 function Rating({rating,name}:{rating?:VPRating;name:'CF'|'ABC'}) {
+  const platform=name==='CF'?'codeforces':'atcoder'
+  const trainBand=ratingBand(platform,rating?.training)
+  const offBand=ratingBand(platform,rating?.official)
   const points=rating?.points??[]
   const values=points.slice(-24).map(p=>p.rating)
   const lo=Math.min(...values), hi=Math.max(...values)
   return <div className="overview-rating">
     <div className="between">
       <span className="row"><span className={'platform-logo '+name}>{name}</span>{name==='CF'?'Codeforces':'AtCoder'}</span>
-      <strong>{rating?.training??'—'}</strong>
+      <span className="row rating-head-right">
+        {trainBand&&<span className={'badge rating-badge '+trainBand.className} title={trainBand.name}>{trainBand.shortName}</span>}
+        <strong className={trainBand?.className}>{rating?.training??'—'}</strong>
+      </span>
     </div>
-    <div className="between"><small className="muted">{!rating?.account?'尚未连接':rating.provisional?'暂定起点 · 暂无官方分':`官方分 ${rating.official}`} </small>
-      {values.length>1?<svg width="72" height="21" viewBox="0 0 72 21" aria-label="训练分走势"><polyline fill="none" stroke="var(--accent)" strokeWidth="2" points={values.map((r,i)=>[i*71/(values.length-1),18-15*(r-lo)/(hi-lo||1)].join(',')).join(' ')}/></svg>
+    <div className="between"><small className="muted">{!rating?.account?'尚未连接':rating.provisional?'暂定起点 · 暂无官方分':<>官方分 <span className={offBand?.className}>{rating.official}</span></>}</small>
+      {values.length>1?<svg width="72" height="21" viewBox="0 0 72 21" aria-label="训练分走势"><polyline fill="none" stroke={trainBand?.colorVar??'var(--accent)'} strokeWidth="2" points={values.map((r,i)=>[i*71/(values.length-1),18-15*(r-lo)/(hi-lo||1)].join(',')).join(' ')}/></svg>
       :<small className="subtle">{rating?.ratedCount??0} 场计分</small>}
     </div>
   </div>
@@ -102,7 +109,7 @@ export default function Home({go}:PageProps) {
   const start=[
     {key:'accounts',label:'连接刷题账号',done:!!settings.accounts.length,Icon:Link2,detail:'同步 CF、AtCoder 与洛谷'},
     {key:'storage',label:'关联代码目录',done:!!settings.roots.length,Icon:FileCode2,detail:'按题号匹配本地源码'},
-    {key:'model',label:'连接 AI 模型',done:settings.model.configured,Icon:Sparkles,detail:'启用对话和分级提示'},
+    {key:'model',label:'连接 AI 模型',done:settings.model.configured,Icon:Sparkles,detail:'启用选题、对话和提示'},
   ]
   const name=settings.name||settings.accounts[0]?.handle
   return <>
@@ -118,7 +125,11 @@ export default function Home({go}:PageProps) {
           <h2>{due?`今天有 ${due} 道题待复习`:'今天想练点什么？'}</h2>
           <p>{due?'重做之前的难题，看看上次的卡点解决了吗。':'从一道题开始，或按原赛时限挑战一场 VP。'}</p>
           <div className="row">
-            <button className="hero-primary" onClick={()=>due?go('train',{tab:'reviews'}):go('train')}><Target size={18}/>{due?'开始复习':'挑一道题'}<ArrowRight size={15}/></button>
+            {due || settings.model.configured ? (
+              <button className="hero-primary" onClick={()=>due?go('train',{tab:'reviews'}):go('train')}><Target size={18}/>{due?'开始复习':'挑一道题'}<ArrowRight size={15}/></button>
+            ) : (
+              <button className="hero-primary" onClick={()=>go('settings',{section:'model'})}><Sparkles size={18}/>配置选题模型<ArrowRight size={15}/></button>
+            )}
             <button className="hero-alt" onClick={()=>go('vp',{action:'recommend'})}><Swords size={17}/>推荐一场 VP</button>
           </div>
         </div>
@@ -140,7 +151,7 @@ export default function Home({go}:PageProps) {
         <div className="stack">
           <section className="card overview-recent">
             <div className="between"><h2>最近练习</h2><button className="more-link" onClick={()=>go('history')}>全部记录 <ChevronRight size={15}/></button></div>
-            {active&&<button className="active-set" onClick={()=>go('train',{id:String(active.id)})}><Flag size={16}/><strong>继续{active.blind?'盲练':'训练'}</strong> 第 {active.id} 组 · {active.items.length} 题 <ArrowRight size={15}/></button>}
+            {active&&<button className="active-set" onClick={()=>go('train',{id:String(active.id)})}><Flag size={16}/><strong>继续{active.blind?'盲练':'训练'}</strong> 第 {active.displayNo ?? active.id} 组 · {active.items.length} 题 <ArrowRight size={15}/></button>}
             {summary.recent.slice(0,5).map(p=><button className="recent-row" key={p.id} onClick={()=>go('problem',{id:p.id})}>
               <span className={'recent-verdict '+(p.solved?'ok':'')}>{p.solved?<Check size={16}/>:<Clock3 size={15}/>}</span>
               <span className="ellipsis"><strong>{p.key}</strong> {p.title===p.key?'':p.title}</span>

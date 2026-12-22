@@ -356,15 +356,11 @@ function ProblemList({
   mode,
   problems,
   notedIds,
-  selected,
-  onToggle,
   go,
 }: {
   mode: 'history' | 'library';
   problems: Problem[];
   notedIds?: ReadonlySet<string>;
-  selected?: ReadonlySet<string>;
-  onToggle?: (id: string) => void;
   go: Go;
 }) {
   return (
@@ -372,19 +368,8 @@ function ProblemList({
       <ul className="hj-rows">
         {problems.map(problem => {
           const noted = Boolean(notedIds && (notedIds.has(problem.id) || notedIds.has(problem.canonicalId)));
-          const isSelected = Boolean(selected?.has(problem.id));
           return (
-            <li key={problem.id} className={`hj-item${isSelected ? ' selected' : ''}`}>
-              {mode === 'library' && (
-                <label className="hj-check" title="加入自选训练">
-                  <input
-                    type="checkbox"
-                    checked={isSelected}
-                    onChange={() => onToggle?.(problem.id)}
-                    aria-label={`选择 ${problem.title || problem.id}`}
-                  />
-                </label>
-              )}
+            <li key={problem.id} className="hj-item">
               <button
                 type="button"
                 className="hj-open"
@@ -897,13 +882,13 @@ function SourceCard({
   const actionsReady = ready || unknown;
   const catalogDisabled = !actionsReady || catalogBusy || moreBusy || catalogRunning;
   const moreDisabled = !actionsReady || catalogBusy || moreBusy || catalogRunning || syncRunning;
-  const catalogText = hasCatalog ? '刷新题库' : '补充题库';
+  const catalogText = !hasCatalog ? '补充题库' : platform === 'luogu' ? '继续补充' : '刷新题库';
   const lastSuccessText = lastSuccessAt != null
     ? formatShort(lastSuccessAt)
     : (statsReady ? '尚未同步' : '—');
   const catalogStats = catalogAt != null
     ? `${formatNumber(status?.catalogSize ?? 0)} 题`
-    : (statsReady ? '未补齐' : '—');
+    : (statsReady ? '未同步' : '—');
 
   return (
     <div className="hj-source">
@@ -912,7 +897,7 @@ function SourceCard({
         <span className={badgeClass}>{badge.label}</span>
       </div>
       <div className="hj-source-stats">
-        <span>题库 {catalogStats}</span>
+        <span>题库同步 {catalogStats}</span>
         <span>提交 {statsReady ? formatNumber(status?.submissions ?? 0) : '—'}</span>
       </div>
       <div className="hj-source-time">
@@ -959,7 +944,7 @@ function SourceCard({
               type="button"
               className="btn small"
               disabled={catalogDisabled}
-              title={hasCatalog ? `完整刷新 ${label} 题库` : `补充 ${label} 题库`}
+              title={platform === 'luogu' ? '分批同步洛谷题库，每次最多 4 页' : `${label} · ${catalogText}`}
               onClick={() => onCatalog(platform)}
             >
               {catalogBusy || catalogRunning
@@ -996,7 +981,7 @@ function SourceCard({
               type="button"
               className="btn small"
               disabled={catalogDisabled}
-              title={hasCatalog ? `完整刷新 ${label} 题库` : `补充 ${label} 题库`}
+              title={platform === 'luogu' ? '分批同步洛谷题库，每次最多 4 页' : `${label} · ${catalogText}`}
               onClick={() => onCatalog(platform)}
             >
               {catalogBusy || catalogRunning
@@ -1081,7 +1066,6 @@ function LibraryPage({ go }: { go: Go }) {
   const [tags, setTags] = useState<string[]>([]);
   const [tagLoading, setTagLoading] = useState(false);
   const [tagError, setTagError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState<Record<string, 'catalog' | 'more'>>({});
 
   const platforms = useMemo(() => {
@@ -1177,33 +1161,21 @@ function LibraryPage({ go }: { go: Go }) {
     setTags([]);
   }
 
-  function toggleSelected(id: string): void {
-    setSelected(previous => {
-      const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  function addToTraining(): void {
-    if (selected.size === 0) return;
-    go('train', { ids: Array.from(selected).join(',') });
-  }
-
   async function refreshCatalog(target: Platform): Promise<void> {
     if (busy[target]) return;
-    const current = aggregateStatus(syncState.statuses, target);
-    const hasCatalog = Boolean(current?.catalogAt);
     const label = platformLabel(target);
     setBusy(previous => ({ ...previous, [target]: 'catalog' }));
     try {
-      const result = await api.data.syncCatalog({ platform: target, full: hasCatalog });
+      const result = await api.data.syncCatalog({ platform: target });
       syncState.setStatuses(previous => mergeStatuses(previous, result));
-      if (result.catalogRunning) {
+      if (result.catalogError) {
+        toast(`${label} ${result.catalogError}`, 'error');
+      } else if (result.catalogRunning) {
         toast(`${label} 已开始更新题库`, 'info');
+      } else if (!result.catalogSize) {
+        toast(`${label} 暂未同步到可用题目`, 'info');
       } else {
-        toast(hasCatalog ? `${label} 题库已刷新` : `${label} 题库已补齐`, 'success');
+        toast(`${label} 题库已同步 ${formatNumber(result.catalogSize)} 题`, 'success');
       }
       syncState.reload();
     } catch (actionError) {
@@ -1392,25 +1364,6 @@ function LibraryPage({ go }: { go: Go }) {
         {loading && <span className="spinner hj-spinner" role="status" aria-label="正在加载题目" />}
       </div>
 
-      {selected.size > 0 && (
-        <div className="hj-selectbar between">
-          <span className="hj-selected-count">已选 {selected.size} 题</span>
-          <div className="row">
-            <button
-              type="button"
-              className="btn small ghost"
-              onClick={() => setSelected(new Set<string>())}
-            >
-              清空
-            </button>
-            <button type="button" className="btn small primary" onClick={addToTraining}>
-              <Plus size={14} aria-hidden="true" />
-              加入自选训练
-            </button>
-          </div>
-        </div>
-      )}
-
       {error ? (
         <div className="card hj-state empty-state">
           <h3>题目加载失败</h3>
@@ -1430,7 +1383,7 @@ function LibraryPage({ go }: { go: Go }) {
           <p className="muted">
             {hasActiveFilters
               ? '放宽筛选条件，或换一个关键词再试试。'
-              : '可在上方按站点补齐题库，或先绑定账号同步提交。'}
+              : '可在上方按站点补充题库，或先绑定账号同步提交。'}
           </p>
           {hasActiveFilters ? (
             <div className="row hj-state-actions">
@@ -1470,8 +1423,6 @@ function LibraryPage({ go }: { go: Go }) {
           <ProblemList
             mode="library"
             problems={problems}
-            selected={selected}
-            onToggle={toggleSelected}
             go={go}
           />
           <Pager total={total} offset={offset} limit={PAGE_SIZE} onChange={setOffset} />

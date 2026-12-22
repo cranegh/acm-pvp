@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { isLoopbackHost } from '../shared/endpoint'
 import type { Model, ModelRequest, Tool } from '../shared/core'
 import type { ModelUpdate } from '../shared/types'
 import type { Fetcher } from './network'
 import type { ModelConnection, SettingsStore } from './settings'
+
+import { runCodex } from './codex'
 
 type Message = Record<string, unknown>
 const MAX_CALLS=10
@@ -29,20 +32,26 @@ export class ModelClient implements Model {
         headers:{Accept:'application/json',...(key?{Authorization:'Bearer '+key}:{}),...(body?{'Content-Type':'application/json'}:{})},
         body:body?JSON.stringify(body):undefined,
       })
-    } catch {
+    } catch (error) {
       if(signal.aborted)throw new Error(signal.reason?.name==='TimeoutError'?'模型请求超时。':'已取消生成。')
-      throw new Error('不能连接模型服务，请检查地址和网络。')
+      const code=error instanceof Error ? error.message.match(/net::(ERR_[A-Z0-9_]+)/)?.[1] : ''
+      throw new Error('不能连接模型服务，请检查地址、网络和代理。'+(code?'（'+code+'）':''))
     }
     if(!response.ok) {
       await response.body?.cancel().catch(()=>{})
+      if(route==='/models' && response.status===404)throw new Error('模型列表返回 HTTP 404，请核对服务地址和密钥。也可以直接填写模型 ID 测试对话。')
       throw new Error(failure(response.status))
     }
     try {return asObject(await response.json())}catch{throw new Error('响应不是有效的 JSON，请核对模型服务地址。')}
   }
   async listModels(input:ModelUpdate) {
-    const reply=await this.request(this.settings.connection(input),'/models',AbortSignal.timeout(20_000))
+    const config=this.settings.connection(input)
+    if(!config.key && !isLoopbackHost(new URL(config.url).hostname))
+      throw new Error('请填写 API Key 后获取模型列表。修改服务地址后需要重新填写密钥。')
+    const reply=await this.request(config,'/models',AbortSignal.timeout(20_000))
     if(!Array.isArray(reply.data))throw new Error('这个服务不提供模型列表，可以手动输入模型 ID。')
     const ids=reply.data.map(v=>asObject(v).id).filter((id):id is string=>typeof id==='string'&&id.length>0&&id.length<=160)
+    if (!ids.length) throw new Error('模型列表为空，请核对密钥权限，或手动输入模型 ID。')
     return Array.from(new Set(ids)).sort().slice(0,2000)
   }
   async test(input:ModelUpdate) {
@@ -50,10 +59,14 @@ export class ModelClient implements Model {
     let used=false
     const tool:Tool={name:'ping',description:'用于验证工具调用，返回 pong。',parameters:{type:'object',properties:{},additionalProperties:false},
       invoke:()=>{used=true;return {result:'pong'}}}
-    const config=this.settings.connection(input)
-    if(!config.model)throw new Error('请先填写模型 ID。')
     const request={system:'This is a connectivity test. Call ping once, then answer only OK.',
       messages:[{role:'user' as const,content:'Please call ping.'}],tools:[tool]}
+    if(input.codex){
+      await runCodex(request)
+      return {elapsed:Date.now()-start,tools:used,message:used?'Codex 官方账号对话和工具调用均已验证。':'Codex 对话可用，本次未完成工具调用。'}
+    }
+    const config=this.settings.connection(input)
+    if(!config.model)throw new Error('请先填写模型 ID。')
     try {
       await this.complete(config,request)
     } catch(err) {
@@ -64,6 +77,7 @@ export class ModelClient implements Model {
   }
   async run(request:ModelRequest) {
     if(!this.isConfigured())throw new Error('请先在设置中连接模型。')
+    if(this.settings.useCodex)return runCodex(request)
     return this.complete(this.settings.connection(),request)
   }
   private async complete(config:ModelConnection,request:ModelRequest):Promise<string> {
@@ -100,7 +114,9 @@ export class ModelClient implements Model {
         let output:string
         try {
           if(typeof fn.arguments!=='string'||fn.arguments.length>8000)throw new Error('invalid input')
-          const result=await tool.invoke(asObject(JSON.parse(fn.arguments)))
+          const args:unknown=JSON.parse(fn.arguments)
+          if(!args||typeof args!=='object'||Array.isArray(args))throw new Error('工具参数必须是 JSON 对象')
+          const result=await tool.invoke(args as Message)
           output=(JSON.stringify(result)??'null')
           if(output.length>30_000)output=JSON.stringify({error:'返回内容过长，请缩小查询范围。'})
         } catch {

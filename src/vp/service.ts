@@ -13,6 +13,7 @@ import {
   now, platformOf, whole,
 } from './domain'
 import type {Board, Contest, Personal, SessionData} from './domain'
+import {baseline, officialHistory, type OfficialResult} from './official'
 import {settle} from './rating'
 import {fetchBoard, importBoard, ownResult, suggest} from './remote'
 
@@ -92,6 +93,7 @@ function initSchema(db: DatabaseSync): void {
 
 export function createVP(ctx: AppContext, data: DataApi): VPApi {
   initSchema(ctx.db)
+  const officialErrors = new Map<string, {at:number; message:string}>()
   const boardCache = new Map<string, Board>()
   let dirty = true
   let revision = 0
@@ -316,24 +318,49 @@ export function createVP(ctx: AppContext, data: DataApi): VPApi {
       .filter(r => r.platform === account.platform && normalize(r.account) === normalize(account.account) && finite(r.newRating))
       .sort((a, b) => a.ratedAt - b.ratedAt || a.contestId.localeCompare(b.contestId))
     const official = officialRatings.length ? officialRatings[officialRatings.length - 1].newRating : null
-    const initial = official ?? (account.platform === 'codeforces' ? 1200 : 600)
+    const start = baseline(ctx.db, account.platform, account.account, official ?? undefined)
+    const initial = start?.rating ?? (account.platform === 'codeforces' ? 1200 : 600)
     let training = initial
     let ratedCount = 0
     let pendingCount = 0
     const points: VPRating['points'] = []
     const sessions: VPSession[] = []
     const played = new Set<string>()
-    const chronological = rows.slice().sort((a, b) => a.started_at - b.started_at || a.id.localeCompare(b.id))
-    for (const row of chronological) {
-      const envelope = envelopeOf(row)
-      const board = boardOf(row.id)
-      const disqualified = disqualification(row, envelope, board, played.has(row.contest_id), evidence)
-      const contest = board ? contestFromBoard(board) : envelope.data.contest
-      const settled = settle({...envelope.data, contest}, board, training, disqualified)
-      const session: VPSession = {...settled, id: row.id, account: row.account}
+    const chronological = [
+      ...rows.map(row => ({at: row.started_at, id: row.id, row})),
+      ...officialHistory(officialRatings).map(result => ({
+        at: boardOf(result.id)?.start || result.ratedAt, id: result.id, result,
+      })),
+    ].sort((a,b) => a.at - b.at || a.id.localeCompare(b.id))
+    for (const event of chronological) {
+      const board = boardOf(event.id)
+      const archived = !!start && event.at <= start.at
+      let session: VPSession
+      if ('result' in event) {
+        const result = event.result
+        const contest = board ? contestFromBoard(board) : placeholderContest(result.platform,result.contestId,0)
+        const sessionData: SessionData = {
+          contest: {...contest,name:result.name}, account: result.account, startedAt: event.at,
+          integrity:'unknown', result:board?.officialResult ?? null, lastSync:board?.fetchedAt ?? null,
+          boardSource:board?'online':null, fingerprint:'', warning:officialErrors.get(event.id)?.message ?? null,
+        }
+        session = {...settle(sessionData,board,training,archived?'早于初始化':undefined,true), id:event.id, official:result}
+        if (!board) session.reason = '等待同步正式榜单，完成后按应用算法估分。'
+      } else {
+        const {row} = event
+        const envelope = envelopeOf(row)
+        const disqualified = disqualification(row, envelope, board, played.has(row.contest_id), evidence)
+        const contest = board ? contestFromBoard(board) : envelope.data.contest
+        const settled = settle({...envelope.data, contest}, board, training, archived?'早于初始化':disqualified)
+        session = {...settled, id: row.id, account: row.account}
+        played.add(row.contest_id)
+      }
+      if (archived) {
+        session.status = 'archived'
+        session.reason = '初始化前的历史记录，仅供查看，不计入训练分。'
+      }
       sessions.push(session)
-      played.add(row.contest_id)
-      if (session.status === 'pending') pendingCount++
+      if (session.status === 'pending' && !session.official) pendingCount++
       if (session.status === 'rated') {
         ratedCount++
         if (finite(session.after)) training = session.after
@@ -347,7 +374,7 @@ export function createVP(ctx: AppContext, data: DataApi): VPApi {
     }
     return {
       rating: {
-        platform: account.platform, account: account.account, official, training,
+        platform: account.platform, account: account.account, official, training, baseline:start ?? undefined,
         provisional: official === null, ratedCount, pendingCount,
         delta: ratedCount ? training - initial : null, points,
       },
@@ -616,6 +643,23 @@ export function createVP(ctx: AppContext, data: DataApi): VPApi {
     }, board)
   }
 
+  // Official history comes from data_ratings. Only the extra evidence needed
+  // for local scoring is cached, never a mutable or user-confirmable VP row.
+  async function refreshOfficial(result: OfficialResult) {
+    const {id,platform,contestId,account} = result
+    const board = await fetchBoard(ctx, platform, contestId, account, 0)
+    if (!isCurrent(platform,account)) throw new StaleWrite('账号已切换。')
+    if (!board.ownOfficial || !board.officialResult) throw new Error('正式榜中没有找到本账号的完整成绩。')
+    if (!board.start || !board.durationSeconds) throw new Error('无法核对正式赛时间。')
+    board.fetchedAt = now()
+    ctx.db.prepare('INSERT OR REPLACE INTO vp_boards(session_id,board_gzip,updated_at) VALUES(?,?,?)')
+      .run(id, gzipSync(JSON.stringify(board)), Date.now())
+    boardCache.set(id,board)
+    officialErrors.delete(id)
+    revision++
+    dirty = true
+  }
+
   async function syncVP(input: {auto?: boolean; platform?: VPPlatform; id?: string} = {}): Promise<{
     added: number; updated: number; warnings: string[]
   }> {
@@ -628,6 +672,26 @@ export function createVP(ctx: AppContext, data: DataApi): VPApi {
     let added = 0
     let updated = 0
     try {
+      async function syncOfficial(result: OfficialResult) {
+        try {
+          await refreshOfficial(result)
+          updated++
+        } catch(error) {
+          if (error instanceof StaleWrite) return
+          const message = messageOf(error)
+          officialErrors.set(result.id,{at:now(),message})
+          warnings.push(result.contestId+'：'+message)
+          revision++
+          dirty = true
+        }
+      }
+      if (requestedId?.startsWith('official:')) {
+        ensure()
+        const match = historyCache.find(s=>s.id===requestedId)?.official
+        if (!match || (requestedPlatform && match.platform!==requestedPlatform)) throw new Error('找不到当前账号的正式赛。')
+        await syncOfficial(match)
+        return {added,updated,warnings}
+      }
       if (requestedId) {
         const row = ownedRow(requestedId)
         if (requestedPlatform && row.platform !== requestedPlatform) throw new Error('本场 VP 不属于所选平台。')
@@ -646,15 +710,22 @@ export function createVP(ctx: AppContext, data: DataApi): VPApi {
         if (requestedPlatform && platform !== requestedPlatform) continue
         const bound = accountsOn(platform)
         if (bound.length !== 1) {
-          if (!auto) warnings.push(platform === 'codeforces'
+          if (!auto && (requestedPlatform || bound.length)) warnings.push(platform === 'codeforces'
             ? '请绑定唯一的当前 Codeforces 账号后再同步。'
-            : '请绑定唯一的当前 AtCoder 账号后再同步；AtCoder 不会猜测 VP 开始时间。')
+            : '请绑定唯一的当前 AtCoder 账号后再同步正式赛历史；AtCoder 不会猜测 VP 开始时间。')
           continue
         }
         const account = bound[0].account
         const snapshot = data.snapshot({includeCatalog: true})
         if (platform === 'codeforces') added += discoverCF(account, snapshot, auto)
         const timestamp = now()
+        ensure()
+        const budget = auto ? AUTO_FETCH_LIMIT : MANUAL_FETCH_LIMIT
+        const missing = historyCache.filter(s => s.platform===platform && s.official && s.status==='pending' &&
+          (!auto || timestamp - (officialErrors.get(s.id)?.at ?? s.lastSync ?? 0) >= AUTO_RETRY_SECONDS))
+        missing.sort((a,b)=>(officialErrors.get(a.id)?.at ?? a.lastSync ?? 0)-(officialErrors.get(b.id)?.at ?? b.lastSync ?? 0))
+        for (const session of missing.slice(0,budget)) await syncOfficial(session.official!)
+        if(!auto && missing.length>budget) warnings.push('其余正式赛榜单将在下次同步时继续补齐。')
         const candidates = rowsAll()
           .filter(row => row.platform === platform && normalize(row.account) === normalize(account) && needsRefresh(row, snapshot))
           .map(row => ({row, lastSync: envelopeOf(row).data.lastSync}))
@@ -670,7 +741,6 @@ export function createVP(ctx: AppContext, data: DataApi): VPApi {
           if (lastSync !== null && row.started_at < timestamp - AUTO_RECENT_SECONDS) return false
           return true
         })
-        const budget = auto ? AUTO_FETCH_LIMIT : MANUAL_FETCH_LIMIT
         const selected = eligible.slice(0, budget)
         if (eligible.length > selected.length)
           warnings.push(`${platform === 'codeforces' ? 'Codeforces' : 'AtCoder'}：为避免频繁请求，本次仅处理 ${selected.length} 场，其余等待下次同步。`)

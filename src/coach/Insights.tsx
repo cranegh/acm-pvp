@@ -4,13 +4,13 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw, Search, X } from 'lucide-react';
 import type { PageProps } from '../shared/ui';
 import { api, toast, useRevision } from '../shared/ui';
-import type { CoachProfile, Topic } from './api';
+import type { CoachMemory, CoachProfile, Topic } from './api';
 import type { Practice } from '../data/api';
 import type { Platform } from '../shared/types';
 import { platformName } from '../shared/types';
 import './insights.css';
 
-type TabKey = 'topics' | 'mistakes' | 'memories';
+type TabKey = 'topics' | 'mistakes' | 'memories' | 'coachMemories';
 type BadgeTone = 'green' | 'blue' | 'orange' | 'red' | '';
 type EvidenceItem = CoachProfile['evidence'][number];
 
@@ -20,6 +20,12 @@ interface EditDraft {
   problemId: string;
   assistance: Practice['assistance'];
   minutes: string;
+}
+
+interface CoachMemoryDraft {
+  memory: CoachMemory;
+  content: string;
+  tags: string;
 }
 
 const TAB_META: Record<TabKey, { label: string; placeholder: string; searchLabel: string }> = {
@@ -34,19 +40,34 @@ const TAB_META: Record<TabKey, { label: string; placeholder: string; searchLabel
     searchLabel: '搜索常见错误',
   },
   memories: {
-    label: '教练记忆',
+    label: '卡点原话',
     placeholder: '搜索复盘内容、题号或错误',
-    searchLabel: '搜索教练记忆',
+    searchLabel: '搜索卡点原话',
+  },
+  coachMemories: {
+    label: '长期记忆',
+    placeholder: '搜索长期记忆内容、标签或来源题号',
+    searchLabel: '搜索长期记忆',
   },
 };
 
-const TAB_ORDER: TabKey[] = ['topics', 'mistakes', 'memories'];
+const TAB_ORDER: TabKey[] = ['topics', 'mistakes', 'memories', 'coachMemories'];
 
 const PAGE_SIZE: Record<TabKey, number> = {
   topics: 6,
   mistakes: 5,
   memories: 6,
+  coachMemories: 8,
 };
+
+const MAX_COACH_MEMORY_LENGTH = 60;
+
+function parseInitialTab(value: string | undefined): TabKey {
+  if (value === 'topics' || value === 'mistakes' || value === 'memories' || value === 'coachMemories') {
+    return value;
+  }
+  return 'topics';
+}
 
 const TOPIC_STATE: Record<Topic['state'], { label: string; tone: BadgeTone }> = {
   collecting: { label: '收集中', tone: 'blue' },
@@ -277,15 +298,16 @@ function Pager({
   );
 }
 
-export default function Page({ go }: PageProps) {
+export default function Page({ params, go }: PageProps) {
   const revision = useRevision('data', 'coach', 'vp', 'app');
 
   const [profile, setProfile] = useState<CoachProfile | null>(null);
+  const [coachMemories, setCoachMemories] = useState<CoachMemory[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  const [tab, setTab] = useState<TabKey>('topics');
+  const [tab, setTab] = useState<TabKey>(() => parseInitialTab(params.tab));
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
   const [expandedMistakes, setExpandedMistakes] = useState<Set<string>>(() => new Set());
@@ -294,9 +316,20 @@ export default function Page({ go }: PageProps) {
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [deleteError, setDeleteError] = useState<{ id: number; message: string } | null>(null);
 
+  const [confirmCoachMemDeleteId, setConfirmCoachMemDeleteId] = useState<number | null>(null);
+  const [deletingCoachMemId, setDeletingCoachMemId] = useState<number | null>(null);
+  const [coachMemDeleteError, setCoachMemDeleteError] = useState<{ id: number; message: string } | null>(null);
+  const [coachMemDraft, setCoachMemDraft] = useState<CoachMemoryDraft | null>(null);
+  const [coachMemFormError, setCoachMemFormError] = useState<string | null>(null);
+  const [savingCoachMem, setSavingCoachMem] = useState(false);
+
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (params.tab) setTab(parseInitialTab(params.tab));
+  }, [params.tab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -305,9 +338,13 @@ export default function Page({ go }: PageProps) {
 
     void (async () => {
       try {
-        const data = await api.coach.profile();
+        const [data, distilled] = await Promise.all([
+          api.coach.profile(),
+          api.coach.memories(),
+        ]);
         if (!cancelled) {
           setProfile(data);
+          setCoachMemories(distilled);
           setLoading(false);
         }
       } catch (loadError) {
@@ -324,18 +361,24 @@ export default function Page({ go }: PageProps) {
   }, [revision, refreshTick]);
 
   const draftOpen = draft !== null;
+  const coachMemDraftOpen = coachMemDraft !== null;
 
   useEffect(() => {
-    if (!draftOpen) return undefined;
+    if (!draftOpen && !coachMemDraftOpen) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving) {
-        setDraft(null);
-        setFormError(null);
+      if (event.key === 'Escape' && !saving && !savingCoachMem) {
+        if (draftOpen) {
+          setDraft(null);
+          setFormError(null);
+        } else if (coachMemDraftOpen) {
+          setCoachMemDraft(null);
+          setCoachMemFormError(null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [draftOpen, saving]);
+  }, [draftOpen, coachMemDraftOpen, saving, savingCoachMem]);
 
   const keyword = query.trim().toLowerCase();
   const topics = profile?.topics ?? [];
@@ -398,17 +441,32 @@ export default function Page({ go }: PageProps) {
     );
   }, [profile, keyword]);
 
+  const filteredCoachMemories = useMemo(() => {
+    if (!keyword) return coachMemories;
+    return coachMemories.filter((memory) =>
+      matchesQuery(keyword, [memory.content, memory.sourceProblemId, ...memory.tags]),
+    );
+  }, [coachMemories, keyword]);
+
   const tabMeta = TAB_META[tab];
   const pageSize = PAGE_SIZE[tab];
 
   const allCount =
-    tab === 'topics' ? topics.length : tab === 'mistakes' ? mistakes.length : memories.length;
+    tab === 'topics'
+      ? topics.length
+      : tab === 'mistakes'
+        ? mistakes.length
+        : tab === 'memories'
+          ? memories.length
+          : coachMemories.length;
   const totalRows =
     tab === 'topics'
       ? filteredTopics.length
       : tab === 'mistakes'
         ? filteredMistakes.length
-        : filteredMemories.length;
+        : tab === 'memories'
+          ? filteredMemories.length
+          : filteredCoachMemories.length;
 
   const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
   const currentPage = Math.min(page, totalPages);
@@ -417,6 +475,7 @@ export default function Page({ go }: PageProps) {
   const visibleTopics = filteredTopics.slice(pageStart, pageEnd);
   const visibleMistakes = filteredMistakes.slice(pageStart, pageEnd);
   const visibleMemories = filteredMemories.slice(pageStart, pageEnd);
+  const visibleCoachMemories = filteredCoachMemories.slice(pageStart, pageEnd);
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
@@ -441,6 +500,8 @@ export default function Page({ go }: PageProps) {
     setExpandedMistakes(new Set());
     setConfirmDeleteId(null);
     setDeleteError(null);
+    setConfirmCoachMemDeleteId(null);
+    setCoachMemDeleteError(null);
   };
 
   const changeQuery = (value: string) => {
@@ -553,6 +614,75 @@ export default function Page({ go }: PageProps) {
     }
   };
 
+  const openCoachMemEdit = (memory: CoachMemory) => {
+    setCoachMemDraft({
+      memory,
+      content: memory.content,
+      tags: memory.tags.join('，'),
+    });
+    setCoachMemFormError(null);
+    setConfirmCoachMemDeleteId(null);
+    setCoachMemDeleteError(null);
+  };
+
+  const closeCoachMemEdit = () => {
+    if (savingCoachMem) return;
+    setCoachMemDraft(null);
+    setCoachMemFormError(null);
+  };
+
+  const saveCoachMemEdit = async () => {
+    if (!coachMemDraft || savingCoachMem) return;
+    const content = coachMemDraft.content.replace(/\s+/g, ' ').trim();
+    if (!content) {
+      setCoachMemFormError('记忆内容不能为空。');
+      return;
+    }
+    if (content.length > MAX_COACH_MEMORY_LENGTH) {
+      setCoachMemFormError(`单条记忆不能超过 ${MAX_COACH_MEMORY_LENGTH} 个字符。`);
+      return;
+    }
+    const tags = coachMemDraft.tags
+      .split(/[,，、;；]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    setSavingCoachMem(true);
+    setCoachMemFormError(null);
+    try {
+      await api.coach.saveMemory({
+        id: coachMemDraft.memory.id,
+        content,
+        tags,
+      });
+      toast('长期记忆已更新', 'success');
+      setCoachMemDraft(null);
+      reloadProfile();
+    } catch (saveError) {
+      const message = errorMessage(saveError, '保存长期记忆失败，请稍后重试。');
+      setCoachMemFormError(message);
+      toast(message, 'error');
+    } finally {
+      setSavingCoachMem(false);
+    }
+  };
+
+  const deleteCoachMemory = async (memory: CoachMemory) => {
+    setDeletingCoachMemId(memory.id);
+    setCoachMemDeleteError(null);
+    try {
+      await api.coach.deleteMemory({ id: memory.id });
+      toast('长期记忆已删除', 'success');
+      setConfirmCoachMemDeleteId(null);
+      reloadProfile();
+    } catch (removeError) {
+      const message = errorMessage(removeError, '删除失败，请稍后重试。');
+      setCoachMemDeleteError({ id: memory.id, message });
+      toast(message, 'error');
+    } finally {
+      setDeletingCoachMemId(null);
+    }
+  };
+
   const header = (
     <div className="page-head">
       <div className="ins-head-copy">
@@ -622,12 +752,14 @@ export default function Page({ go }: PageProps) {
       practiced === 0 &&
       profile.topics.length === 0 &&
       profile.mistakes.length === 0 &&
-      profile.memories.length === 0;
+      profile.memories.length === 0 &&
+      coachMemories.length === 0;
 
     const tabCounts: Record<TabKey, number> = {
       topics: topics.length,
       mistakes: mistakes.length,
       memories: memories.length,
+      coachMemories: coachMemories.length,
     };
 
     content = (
@@ -746,6 +878,9 @@ export default function Page({ go }: PageProps) {
               role="tabpanel"
               aria-labelledby={`ins-tab-${tab}`}
             >
+              {(tab === 'memories' || tab === 'coachMemories') && (
+                <p className="muted">卡点和长期记忆需分别管理。修改或删除后，旧聊天中的原文和提炼摘要、已有导出及备份仍会保留。</p>
+              )}
               {allCount > 0 && (
                 <div className="ins-result-line">
                   <span>
@@ -795,10 +930,10 @@ export default function Page({ go }: PageProps) {
                       找教练复盘
                     </button>
                   </EmptyState>
-                ) : (
+                ) : tab === 'memories' ? (
                   <EmptyState
-                    title="还没有复盘记忆"
-                    description="完成练习后记录复盘，或让教练帮你整理，这里会保存可查看和修正的记忆条目。"
+                    title="还没有卡点原话"
+                    description="完成练习后记录复盘，或在教练中用「记卡点」模式保存原话，这里会展示可查看和修正的 L2 记忆。"
                   >
                     <button type="button" className="btn primary" onClick={() => go('history')}>
                       去补记
@@ -808,6 +943,15 @@ export default function Page({ go }: PageProps) {
                     </button>
                     <button type="button" className="btn ghost" onClick={() => go('train')}>
                       去训练
+                    </button>
+                  </EmptyState>
+                ) : (
+                  <EmptyState
+                    title="还没有长期记忆"
+                    description="连接模型后，教练会在有意义的复盘、讲解或卡点对话结束时自动提炼 0–2 条可迁移规律（上限 20 条），并支持在此随时删改。"
+                  >
+                    <button type="button" className="btn primary" onClick={() => go('coach')}>
+                      去和教练复盘
                     </button>
                   </EmptyState>
                 )
@@ -1258,6 +1402,95 @@ export default function Page({ go }: PageProps) {
                           </article>
                         );
                       })}
+
+                    {tab === 'coachMemories' &&
+                      visibleCoachMemories.map((memory) => {
+                        const isConfirming = confirmCoachMemDeleteId === memory.id;
+                        const isDeleting = deletingCoachMemId === memory.id;
+                        return (
+                          <article
+                            className="ins-item ins-memory"
+                            key={memory.id}
+                            aria-busy={isDeleting}
+                          >
+                            <div className="ins-memory-head">
+                              <div className="ins-memory-meta">
+                                <span className="ins-memory-date mono">
+                                  {formatDateTime(memory.updatedAt)}
+                                </span>
+                                <span className="badge blue">L3 长期记忆</span>
+                                {memory.sourceProblemId && (
+                                  <button
+                                    type="button"
+                                    className="ins-problem-link"
+                                    onClick={() => go('problem', { id: memory.sourceProblemId! })}
+                                    title="打开来源题目"
+                                  >
+                                    来源 <span className="mono">{memory.sourceProblemId}</span>
+                                  </button>
+                                )}
+                                {memory.tags.map((tag) => (
+                                  <span className="badge" key={tag}>{tag}</span>
+                                ))}
+                              </div>
+                              <div className="ins-memory-actions">
+                                {isConfirming ? (
+                                  <>
+                                    <span className="ins-confirm-text">确认删除？</span>
+                                    <button
+                                      type="button"
+                                      className="btn danger small"
+                                      disabled={isDeleting || loading}
+                                      onClick={() => void deleteCoachMemory(memory)}
+                                    >
+                                      {isDeleting ? '删除中…' : '确认删除'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn ghost small"
+                                      disabled={isDeleting}
+                                      onClick={() => {
+                                        setConfirmCoachMemDeleteId(null);
+                                        setCoachMemDeleteError(null);
+                                      }}
+                                    >
+                                      取消
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn ghost small"
+                                      disabled={deletingCoachMemId !== null || loading}
+                                      onClick={() => openCoachMemEdit(memory)}
+                                    >
+                                      编辑
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn danger small"
+                                      disabled={deletingCoachMemId !== null || loading}
+                                      onClick={() => {
+                                        setConfirmCoachMemDeleteId(memory.id);
+                                        setCoachMemDeleteError(null);
+                                      }}
+                                    >
+                                      删除
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            {coachMemDeleteError?.id === memory.id && (
+                              <div className="ins-alert" role="alert">
+                                {coachMemDeleteError.message}
+                              </div>
+                            )}
+                            <p className="ins-memory-text">{memory.content}</p>
+                          </article>
+                        );
+                      })}
                   </div>
 
                   <Pager page={currentPage} totalPages={totalPages} onPage={changePage} />
@@ -1413,6 +1646,95 @@ export default function Page({ go }: PageProps) {
                 </button>
                 <button type="submit" className="btn primary" disabled={saving}>
                   {saving ? '保存中…' : '保存修改'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {coachMemDraft && (
+        <div
+          className="overlay"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !savingCoachMem) closeCoachMemEdit();
+          }}
+        >
+          <div
+            className="modal ins-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ins-coach-mem-title"
+          >
+            <div className="ins-modal-head">
+              <div>
+                <h2 id="ins-coach-mem-title">编辑长期记忆</h2>
+                <p className="ins-modal-sub">
+                  最多 {MAX_COACH_MEMORY_LENGTH} 字。修改后，教练将在下次对话中使用新内容。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={closeCoachMemEdit}
+                disabled={savingCoachMem}
+                aria-label="关闭编辑窗口"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <form
+              className="ins-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveCoachMemEdit();
+              }}
+            >
+              <div className="field">
+                <label htmlFor="ins-coach-mem-content">
+                  记忆内容（{coachMemDraft.content.trim().length}/{MAX_COACH_MEMORY_LENGTH}）
+                </label>
+                <textarea
+                  id="ins-coach-mem-content"
+                  value={coachMemDraft.content}
+                  maxLength={MAX_COACH_MEMORY_LENGTH}
+                  onChange={(event) =>
+                    setCoachMemDraft((current) =>
+                      current ? { ...current, content: event.target.value } : current,
+                    )
+                  }
+                  rows={3}
+                  disabled={savingCoachMem}
+                  autoFocus
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ins-coach-mem-tags">标签（逗号分隔，最多 5 个）</label>
+                <input
+                  id="ins-coach-mem-tags"
+                  type="text"
+                  value={coachMemDraft.tags}
+                  onChange={(event) =>
+                    setCoachMemDraft((current) =>
+                      current ? { ...current, tags: event.target.value } : current,
+                    )
+                  }
+                  disabled={savingCoachMem}
+                  placeholder="例如：二分查找，边界"
+                />
+              </div>
+              {coachMemFormError && (
+                <div className="ins-alert" role="alert">
+                  {coachMemFormError}
+                </div>
+              )}
+              <div className="ins-modal-actions">
+                <button type="button" className="btn ghost" onClick={closeCoachMemEdit} disabled={savingCoachMem}>
+                  取消
+                </button>
+                <button type="submit" className="btn primary" disabled={savingCoachMem}>
+                  {savingCoachMem ? '保存中…' : '保存修改'}
                 </button>
               </div>
             </form>

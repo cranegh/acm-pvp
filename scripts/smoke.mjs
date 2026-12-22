@@ -25,9 +25,37 @@ try{
  await page.locator('.dlg-assistant').first().waitFor()
  const result=await page.evaluate(()=>window.acm.call('data','summary'))
  assert.equal(result.seen,1)
+ await verifyTrainingEntry(page)
  assert.deepEqual(errors,[])
  console.log('OK')
 }finally{
  await app?.close()
  await rm(dir,{recursive:true,force:true})
+}
+
+async function verifyTrainingEntry(page) {
+ const nav = name => page.locator('.side-nav').getByRole('button',{name,exact:true}).click()
+ await nav('智能训练')
+ await page.getByRole('button',{name:'前往模型服务'}).click()
+ await page.locator('#model').waitFor()
+ assert.equal(await page.locator('.pref-sections button.active').innerText(),'模型服务')
+ await nav('题库')
+ await page.locator('.hj-item').first().waitFor()
+ assert.equal(await page.getByText('加入自选训练').count(),0)
+ assert.equal(await page.locator('.hj-item input[type=checkbox]').count(),0)
+ await nav('AI 教练')
+ await page.getByRole('button',{name:'新建对话'}).click()
+ const input = page.locator('.dlg-input')
+ await input.fill('重做 P1001')
+ await input.press('Enter')
+ const card = page.locator('.dlg-session')
+ await card.filter({ hasText: '本地选题' }).waitFor()
+ const sessions = await page.evaluate(() => window.acm.call('coach', 'sessions', {}))
+ assert.ok(Array.isArray(sessions) && sessions.length > 0 && sessions[0].id)
+ for (const [action, status] of [['finish', '已完成'], ['delete', '已删除']]) {
+   await page.evaluate((p) => window.acm.call('coach', 'updateSession', p), { id: sessions[0].id, action })
+   await card.filter({ hasText: status }).waitFor()
+ }
+ await card.locator('button').first().waitFor({ state: 'detached' })
+ assert.equal(await card.locator('button').count(), 0)
 }

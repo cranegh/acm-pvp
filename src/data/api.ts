@@ -92,6 +92,9 @@ export interface DataSnapshot {
   ratings: OfficialRating[]
 }
 export interface ProblemQuery {
+  /** Restrict to exact source IDs returned by a catalog sync. */
+  syncedOnly?: boolean
+  excludeCanonicalIds?: string[]
   q?: string
   platform?: Platform
   tag?: string
@@ -152,7 +155,7 @@ export interface Statement {
 }
 export interface DataService {
   /** In-process API. IPC bridges may wrap synchronous methods with Promise. */
-  snapshot(input?: {includeCatalog?: boolean}): DataSnapshot
+  snapshot(input?: {includeCatalog?: boolean; syncedOnly?: boolean}): DataSnapshot
   summary(input?: {days?: number}): DataSummary
   status(): SyncStatus[]
   sync(input?: {platform?: Platform; full?: boolean}): Promise<SyncStatus[]>

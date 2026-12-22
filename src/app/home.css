@@ -57,6 +57,8 @@
 .overview-rating{padding-top:14px}
 .overview-rating+.overview-rating{margin-top:13px;border-top:1px solid var(--line)}
 .overview-rating .row{font-weight:600}
+.rating-head-right{gap:8px;align-items:center}
+.overview-rating .rating-badge{font-size:11px;font-weight:600;padding:2px 6px;line-height:1.35}
 .overview-rating strong{font-size:21px}
 .overview-rating>.between+.between{margin-top:4px}
 .platform-logo{display:grid;place-items:center;background:var(--accent-soft);font-size:11px;font-weight:bold;color:var(--accent);width:30px;height:26px;border-radius:7px}

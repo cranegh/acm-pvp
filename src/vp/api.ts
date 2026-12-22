@@ -1,12 +1,13 @@
 /** Unix timestamps in seconds. Ratings are training estimates, never official updates. */
 export type VPPlatform = 'codeforces' | 'atcoder'
 export type VPIntegrity = 'unknown' | 'blind' | 'practice'
-export type VPStatus = 'pending' | 'rated' | 'practice'
+export type VPStatus = 'archived' | 'pending' | 'rated' | 'practice'
 export interface VPRating {
   platform: VPPlatform
   account: string | null
   official: number | null
   training: number | null
+  baseline?: import('./official').Baseline
   provisional: boolean
   ratedCount: number
   pendingCount: number
@@ -23,6 +24,7 @@ export interface VPTask {
   score: number
 }
 export interface VPSession {
+  official?: import('./official').OfficialResult
   id: string
   platform: VPPlatform
   contestId: string

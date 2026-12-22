@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isLoopbackHost, normalizedBase as endpoint, sameBase } from '../shared/endpoint'
+export {endpoint}
 import { z } from 'zod'
 import { platforms, providers, type Account, type ModelConfig, type ModelUpdate, type Platform, type Preferences, type SettingsView } from '../shared/types'
 
@@ -21,10 +23,11 @@ const fileShape = preferences.extend({
   handles:z.record(z.string(),z.string()),
   encrypted:z.record(z.string(),z.string()),
   model:nonSecretModel,
+  codex:z.boolean().default(false),
 })
 type State = z.infer<typeof fileShape>
 const initialState = ():State=>({
-  theme:'light', name:'', syncMinutes:30, allowCode:false, onboarded:false,
+  codex:false, theme:'light', name:'', syncMinutes:30, allowCode:false, onboarded:false,
   roots:[],handles:{},encrypted:{},
   model:{provider:'deepseek',url:providers.deepseek.url,model:providers.deepseek.model},
 })
@@ -34,16 +37,7 @@ export interface Vault {
 }
 export interface ModelConnection extends ModelConfig { key:string }
 
-const isLocal = (url:URL)=>['127.0.0.1','localhost','[::1]'].includes(url.hostname)
-export function endpoint(raw:string):string {
-  let url:URL
-  try {url=new URL(raw)} catch {throw new Error('请填写完整的模型服务地址。')}
-  if (url.protocol!=='https:' && !(url.protocol==='http:' && isLocal(url))) {
-    throw new Error('模型服务需要 HTTPS，只有本机服务可使用 HTTP。')
-  }
-  if(url.username||url.password||url.search||url.hash) throw new Error('服务地址不能包含凭据、查询参数或锚点。')
-  return url.href.replace(/\/+$/,'').replace(/\/chat\/completions$/,'')
-}
+const isLocal = (url:URL)=>isLoopbackHost(url.hostname)
 function validateKey(value:unknown) {
   if(typeof value!=='string'||value.length>8192||/[^\x21-\x7E]/.test(value)) throw new Error('API Key 格式错误，请检查空格或换行。')
   return value
@@ -140,23 +134,26 @@ export class SettingsStore {
     const {provider,model}=parsed.data
     const url=endpoint(parsed.data.url)
     // Never reuse an existing credential with another endpoint, even on a matching host.
-    const same=url===this.state.model.url && provider===this.state.model.provider
+    const same=sameBase(url,this.state.model.url) && provider===this.state.model.provider
     const key=input?.key===undefined?(same?this.getSecret('model'):''):validateKey(input.key.trim())
     return {provider,url,model,key}
   }
+  get useCodex(){return this.state.codex}
   isConfigured() {
+    if(this.useCodex)return true
     const {model,key,url,provider}=this.connection()
     return !!model && (!!key || (provider==='custom' && isLocal(new URL(url))))
   }
   saveModel(input:ModelUpdate) {
+    if(input?.codex===true) return this.persist({...this.state,codex:true})
     const {key,...model}=this.connection(input)
     if(!model.model) throw new Error('请选择模型或输入模型 ID。')
-    this.persistWithSecret({...this.state,model},'model',key)
+    this.persistWithSecret({...this.state,model,codex:false},'model',key)
   }
   view(version:string,mcp:SettingsView['mcp']):SettingsView {
     const {name,theme,syncMinutes,allowCode,onboarded,model}=this.state
     return {
-      name,theme,syncMinutes,allowCode,onboarded,model:{...model,hasKey:!!this.getSecret('model'),configured:this.isConfigured()},
+      name,theme,syncMinutes,allowCode,onboarded,model:{...model,codex:this.useCodex,hasKey:!!this.getSecret('model'),configured:this.isConfigured()},
       accounts:this.accounts,roots:this.roots,vault:this.vault?'system':'session',dataPath:this.dir,version,mcp
     }
   }

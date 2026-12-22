@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { createHash } from 'node:crypto'
+import { blindProblems, coachScope, visibleSnapshot } from './blind'
 import { requireProblem } from '../data/identity'
 import type { Submission, Problem } from '../data/api'
 import type { AppContext } from '../shared/core'
@@ -13,8 +13,6 @@ import { reflectionDetails } from './language'
 import type {
   CoachApi,
   CoachProfile,
-
-
   ReviewFeedback,
   ReviewQueue,
   ScheduledReview,
@@ -35,7 +33,7 @@ interface ReviewRow {
   reviewed_at: number | null
 }
 
-interface StoredSet extends Omit<TrainingSet, 'id'> {}
+interface StoredSet extends Omit<TrainingSet, 'id' | 'displayNo'> {}
 
 const nowSeconds = epoch
 
@@ -70,7 +68,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
     );
   `)
 
-  const scope = (): string => createHash('sha256').update(JSON.stringify(ctx.accounts().map(a=>a.platform+'/'+a.handle.toLowerCase()).sort())).digest('hex')
+  const scope = (): string => coachScope(ctx)
   const notify = (): void => ctx.changed('coach')
   let activeController: AbortController | undefined
 
@@ -93,9 +91,10 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
   ).all(key) as unknown as ReviewRow[]
 
   const profile = (_input?: Record<string, never>): CoachProfile => {
-    const snapshot = data.snapshot()
+    const hidden = blindProblems(ctx)
+    const snapshot = visibleSnapshot(data.snapshot(), hidden)
     const reviews = readReviews()
-    const due = reviewRows().filter(row => row.next_due_on <= reviewDate(nowSeconds())).length
+    const due = reviewRows().filter(row => !hidden.has(row.canonical_id) && row.next_due_on <= reviewDate(nowSeconds())).length
     return analyze(snapshot, vp.getVPHistory(), reviews, due).profile
   }
 
@@ -104,8 +103,9 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
 
   const reviewQueue = (_input?: Record<string, never>): ReviewQueue => {
     const today = reviewDate(nowSeconds())
-    const snapshot = data.snapshot()
-    const rows = reviewRows()
+    const hidden = blindProblems(ctx)
+    const snapshot = visibleSnapshot(data.snapshot(), hidden)
+    const rows = reviewRows().filter(row => !hidden.has(row.canonical_id))
     const scheduled: ScheduledReview[] = []
     for (const row of rows) {
       const problem = problemForCanonical(row.canonical_id, snapshot) ?? data.getProblem({id:row.canonical_id}).problem
@@ -131,11 +131,21 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
     return { due: scheduled.filter(item => item.due).length, items: scheduled, backlog }
   }
 
-  const storedSessions = (key = scope()): TrainingSet[] => {
-    const rows = ctx.db.prepare(
-      'SELECT id, data FROM coach_sets WHERE scope = ? ORDER BY id DESC'
-    ).all(key) as unknown as SetRow[]
+  const storedSessions = (key: string, ids?: number[], limit = 200, offset = 0): TrainingSet[] => {
+    const rows = (ids
+      ? ctx.db.prepare('SELECT id, data FROM coach_sets WHERE scope = ? AND id IN (SELECT value FROM json_each(?))').all(key, encode(ids))
+      : ctx.db.prepare('SELECT id, data FROM coach_sets WHERE scope = ? ORDER BY id DESC LIMIT ? OFFSET ?').all(key, limit, offset)
+    ) as unknown as SetRow[]
     return rows.map(row => ({ ...decode<StoredSet>(row.data), id: row.id }))
+  }
+
+  const displayOrder = (key = scope()): Map<number, number> => {
+    const rows = ctx.db.prepare(
+      'SELECT id FROM coach_sets WHERE scope = ? ORDER BY id ASC'
+    ).all(key) as unknown as { id: number }[]
+    const order = new Map<number, number>()
+    rows.forEach((row, index) => order.set(row.id, index + 1))
+    return order
   }
 
   function submissionIndex() {
@@ -147,7 +157,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
     }
     return map
   }
-  const presentSession = (session: TrainingSet, records = submissionIndex()): TrainingSet => {
+  const presentSession = (session: TrainingSet, records = submissionIndex(), order = displayOrder()): TrainingSet => {
     const items = session.items.map(item => {
       const submissions = (records.get(requireProblem(item.id).canonicalId)??[]).filter(s=>s.submittedAt >= session.createdAt)
       const presented: TrainingItem = {
@@ -169,27 +179,36 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
       }
       return presented
     })
-    return { ...session, items }
+    const displayNo = order.get(session.id)
+    return displayNo !== undefined ? { ...session, displayNo, items } : { ...session, items }
   }
 
   const canonicalFor = (id: string): string => requireProblem(id).canonicalId
 
   const persistSession = (session: TrainingSet): void => {
-    const { id, ...stored } = session
+    const { id, displayNo: _displayNo, ...stored } = session
     ctx.db.prepare('UPDATE coach_sets SET data = ? WHERE scope = ? AND id = ?')
       .run(encode(stored), scope(), id)
   }
 
-  const sessions: CoachApi['sessions'] = input => {
+  const presentSessions = (found: TrainingSet[], key: string): TrainingSet[] => {
+    if (!found.length) return []
+    const records = submissionIndex()
+    const order = displayOrder(key)
+    return found.map(item => presentSession(item, records, order))
+  }
+
+  const resolveSessions = (ids: number[]): TrainingSet[] => {
     const key = scope()
-    const found = storedSessions(key)
-    if (input?.id !== undefined) {
-      const session = found.find(item => item.id === input.id)
-      return session ? [presentSession(session)] : []
-    }
+    return ids.length ? presentSessions(storedSessions(key, ids), key) : []
+  }
+
+  const sessions: CoachApi['sessions'] = input => {
+    if (input?.id !== undefined) return resolveSessions([input.id])
+    const key = scope()
     const limit = Math.max(1, Math.min(200, Math.floor(input?.limit ?? 50)))
-    const records=submissionIndex()
-    return found.slice(0, limit).map(item => presentSession(item, records))
+    const offset = Math.max(0, Math.floor(input?.offset ?? 0))
+    return presentSessions(storedSessions(key, undefined, limit, offset), key)
   }
 
   const recommend: CoachApi['recommend'] = async input => {
@@ -198,9 +217,33 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
     const controller = new AbortController()
     activeController = controller
     try {
-      const bundle = analyze(data.snapshot(), vp.getVPHistory(), readReviews(key), reviewQueue().due)
-      const result = await choose(ctx, data, bundle, input ?? {}, controller.signal)
+      const hidden = blindProblems(ctx)
+      const bundle = analyze(visibleSnapshot(data.snapshot(), hidden), vp.getVPHistory(), readReviews(key), reviewQueue().due)
+      let vpSummary: string[] = []
+      try {
+        vpSummary = vp.getVPHistory({ limit: 5 }).sessions.map(session => {
+          const perf = session.performance !== null ? `表现分 ${Math.round(session.performance)}` : '暂无表现分'
+          const status = session.status === 'rated' ? '计分' : session.status === 'practice' ? '练习' : session.status === 'archived' ? '初始化前' : '待定'
+          return `${session.name}（${session.platform}，${session.official?'正式赛':'VP'}，${status}，${perf}）`
+        })
+      } catch {
+        vpSummary = []
+      }
+      const result = await choose(ctx, data, bundle, input ?? {}, controller.signal, {
+        hidden,
+        memories: chatApi.memories(),
+        vpSummary,
+      })
       if (controller.signal.aborted || scope() !== key) throw new Error('账号已切换或推荐已取消')
+      if (result.mode === 'model') {
+        const blocked = blindProblems(ctx)
+        for (const item of result.items) {
+          const problem = data.getProblem({ id: item.id }).problem
+          if (problem.seen || blocked.has(problem.canonicalId)) {
+            throw new Error('选题期间题目记录已变化，请重新选题。')
+          }
+        }
+      }
       const createdAt = nowSeconds()
       const draft = result as Omit<TrainingSet, 'id' | 'createdAt' | 'status'>
       const stored: StoredSet = {
@@ -213,7 +256,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
         .run(key, encode(stored))
       const session: TrainingSet = { ...stored, id: Number(insert.lastInsertRowid) }
       notify()
-      return presentSession(session)
+      return presentSession(session, submissionIndex(), displayOrder(key))
     } finally {
       if (activeController === controller) activeController = undefined
     }
@@ -221,7 +264,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
 
   const updateSession: CoachApi['updateSession'] = input => {
     const key = scope()
-    const session = storedSessions(key).find(item => item.id === input.id)
+    const session = storedSessions(key, [input.id])[0]
     if (!session) return null
     if (input.action === 'delete') {
       ctx.db.prepare('DELETE FROM coach_sets WHERE scope = ? AND id = ?').run(key, input.id)
@@ -240,7 +283,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
     }
     persistSession(session)
     notify()
-    return presentSession(session)
+    return presentSession(session, submissionIndex(), displayOrder(key))
   }
 
   const schedule: CoachApi['schedule'] = input => {
@@ -312,9 +355,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
   const chatApi = dialogue(ctx, data, vp, {
     profile,
     recommend,
-    schedule,
-    sessions,
-    revise
+    resolveSessions
   }, scope)
 
   return {
@@ -332,6 +373,9 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
       activeController?.abort()
       chatApi.cancel(input)
     },
-    revise
+    revise,
+    memories: chatApi.memories,
+    saveMemory: chatApi.saveMemory,
+    deleteMemory: chatApi.deleteMemory
   }
 }

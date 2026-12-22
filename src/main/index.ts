@@ -7,6 +7,7 @@ import {createData} from '../data/service'
 import {createVP} from '../vp/service'
 import {createCoach} from '../coach/service'
 import {coachTools} from '../coach/tools'
+import {blindProblems} from '../coach/blind'
 import type {AppContext} from '../shared/core'
 import type {AppApi,Services} from '../shared/types'
 import {permitted} from '../shared/bridge'
@@ -60,7 +61,7 @@ function launch() {
     const coach=createCoach(ctx,data,vp)
     return {app:application,data,vp,coach}
   }
-  const mcp=new LocalMCP(()=>coachTools(current.data,current.vp,current.coach.profile),app.getVersion())
+  const mcp=new LocalMCP(()=>coachTools(current.data,current.vp,current.coach.profile,()=>blindProblems(ctx)),app.getVersion())
   const view=()=>settings.view(app.getVersion(),mcp.state())
   const updated=()=>{changed('app');return view()}
   function schedule() {

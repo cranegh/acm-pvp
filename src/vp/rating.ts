@@ -2,7 +2,51 @@
 import { Contestant, RatingCalculator, MAX_RATING_LIMIT, MIN_RATING_LIMIT } from './carrot/predict.mjs'
 import { emptySession, finite, normalize } from './domain'
 import type { Board, Opponent, SessionData } from './domain'
-import type { VPSession } from './api'
+import type { VPPlatform, VPSession } from './api'
+
+export interface RatingBand {
+  min: number
+  max: number // Infinity for top band
+  name: string
+  shortName: string
+  colorVar: string
+  className: string
+  legendary?: boolean
+}
+
+const CF_BANDS: readonly RatingBand[] = [
+  { min: -Infinity, max: 1199, name: 'Newbie', shortName: 'Newbie', colorVar: 'var(--rate-gray)', className: 'rate-gray' },
+  { min: 1200, max: 1399, name: 'Pupil', shortName: 'Pupil', colorVar: 'var(--rate-green)', className: 'rate-green' },
+  { min: 1400, max: 1599, name: 'Specialist', shortName: 'Specialist', colorVar: 'var(--rate-cyan)', className: 'rate-cyan' },
+  { min: 1600, max: 1899, name: 'Expert', shortName: 'Expert', colorVar: 'var(--rate-blue)', className: 'rate-blue' },
+  { min: 1900, max: 2099, name: 'Candidate Master', shortName: 'CM', colorVar: 'var(--rate-violet)', className: 'rate-violet' },
+  { min: 2100, max: 2299, name: 'Master', shortName: 'Master', colorVar: 'var(--rate-orange)', className: 'rate-orange' },
+  { min: 2300, max: 2399, name: 'International Master', shortName: 'IM', colorVar: 'var(--rate-orange)', className: 'rate-orange' },
+  { min: 2400, max: 2599, name: 'Grandmaster', shortName: 'GM', colorVar: 'var(--rate-red)', className: 'rate-red' },
+  { min: 2600, max: 2999, name: 'International Grandmaster', shortName: 'IGM', colorVar: 'var(--rate-red)', className: 'rate-red' },
+  { min: 3000, max: Infinity, name: 'Legendary Grandmaster', shortName: 'LGM', colorVar: 'var(--rate-red)', className: 'rate-legendary', legendary: true },
+]
+
+const AC_BANDS: readonly RatingBand[] = [
+  { min: -Infinity, max: 399, name: '灰', shortName: '灰', colorVar: 'var(--rate-gray)', className: 'rate-gray' },
+  { min: 400, max: 799, name: '棕', shortName: '棕', colorVar: 'var(--rate-brown)', className: 'rate-brown' },
+  { min: 800, max: 1199, name: '绿', shortName: '绿', colorVar: 'var(--rate-green)', className: 'rate-green' },
+  { min: 1200, max: 1599, name: '青', shortName: '青', colorVar: 'var(--rate-cyan)', className: 'rate-cyan' },
+  { min: 1600, max: 1999, name: '蓝', shortName: '蓝', colorVar: 'var(--rate-blue)', className: 'rate-blue' },
+  { min: 2000, max: 2399, name: '黄', shortName: '黄', colorVar: 'var(--rate-yellow)', className: 'rate-yellow' },
+  { min: 2400, max: 2799, name: '橙', shortName: '橙', colorVar: 'var(--rate-orange)', className: 'rate-orange' },
+  { min: 2800, max: Infinity, name: '红', shortName: '红', colorVar: 'var(--rate-red)', className: 'rate-red' },
+]
+
+export function ratingBands(platform: VPPlatform): readonly RatingBand[] {
+  return platform === 'codeforces' ? CF_BANDS : AC_BANDS
+}
+
+export function ratingBand(platform: VPPlatform, rating: number | null | undefined): RatingBand | null {
+  if (rating === null || rating === undefined || !Number.isFinite(rating)) return null
+  const value = Math.floor(rating)
+  return ratingBands(platform).find((b) => value >= b.min && value <= b.max) ?? null
+}
 
 type Entry = {score: number; penalty: number; old: number | null; performance: number | null}
 
@@ -96,7 +140,7 @@ function atcoderPerformance(
   }
 }
 
-export function settle(data: SessionData, board: Board | null, before: number, disqualified?: string): VPSession {
+export function settle(data: SessionData, board: Board | null, before: number, disqualified?: string, official = false): VPSession {
   const session = emptySession(data)
   const result = data.result
   const matchingBoard = board !== null &&
@@ -104,7 +148,7 @@ export function settle(data: SessionData, board: Board | null, before: number, d
     board.contestId.toLowerCase() === data.contest.contestId.toLowerCase()
   const entries = matchingBoard ? ratedEntries(board) : []
   const usableResult = result !== null &&
-    finite(result.score) && result.score >= 0 &&
+    finite(result.score) && (result.score >= 0 || (official && data.contest.platform === 'codeforces')) &&
     finite(result.penalty) && result.penalty >= 0
 
   if (matchingBoard && usableResult) {
@@ -149,12 +193,12 @@ export function settle(data: SessionData, board: Board | null, before: number, d
     session.reason = `本场不计分，${disqualified}`
     return session
   }
-  if (matchingBoard && board.ownOfficial) {
+  if (!official && matchingBoard && board.ownOfficial) {
     session.status = 'practice'
     session.reason = '账号已参加原赛，本场不属于盲打，不更新训练分。'
     return session
   }
-  if (data.integrity !== 'blind') {
+  if (!official && data.integrity !== 'blind') {
     session.reason = '完成方式未确认为盲打，暂不更新训练分。'
     return session
   }
@@ -236,7 +280,7 @@ export function settle(data: SessionData, board: Board | null, before: number, d
     }
   }
 
-  const estimate = atcoderPerformance(entries, self, board.ownOfficial)
+  const estimate = atcoderPerformance(entries, self, false)
   if (estimate.value === null || !finite(estimate.value)) {
     session.reason = `${estimate.method}，无法可靠估算本场表现。`
     return session

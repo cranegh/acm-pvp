@@ -37,42 +37,76 @@ export function backupDatabase(db:DatabaseSync,destination:string) {
   atomicFile(destination,file=>db.prepare('VACUUM INTO ?').run(file))
 }
 
+interface SchemaObject {
+  type: string
+  name: string
+  tbl_name: string
+  sql: string | null
+}
+
+function schema(db:DatabaseSync, database:'main'|'saved'):SchemaObject[] {
+  return db.prepare(`SELECT type,name,tbl_name,sql FROM ${database}.sqlite_schema ORDER BY type,name`)
+    .all() as unknown as SchemaObject[]
+}
+
+// SQLite puts ADD COLUMN on the preceding line. Accept only that formatting
+// difference and the two known v1 additions, never DDL from the attached file.
+function restorePlan(db:DatabaseSync) {
+  const saved=schema(db,'saved')
+  const current=schema(db,'main')
+  const tables=saved.filter(row=>row.type==='table').map(row=>row.name)
+  const legacy=!tables.includes('coach_memories')
+  const hasCatalog=tables.includes('data_catalog')
+  const expected=current.filter(row=>
+    (!legacy || row.tbl_name!=='coach_memories') && (hasCatalog || row.tbl_name!=='data_catalog'))
+  const normalize=(row:SchemaObject,omitMemory=false)=>{
+    if(row.name!=='coach_messages'||!row.sql)return row
+    const sql=row.sql.replace(/,\s+memory_updates_json TEXT,/,omitMemory?',':', memory_updates_json TEXT,')
+    return {...row,sql}
+  }
+  if(saved.length!==expected.length || saved.some((row,i)=>
+    JSON.stringify(normalize(row))!==JSON.stringify(normalize(expected[i],legacy))))throw new Error()
+
+  // Parents precede their children on insertion, deletion reverses this order.
+  const order=['data_problems','coach_threads','source_file','data_catalog','data_submissions','data_practices','coach_messages','source_snapshot']
+  const ordered=current.filter(row=>row.type==='table' && row.name!=='sqlite_sequence')
+    .map(row=>row.name).sort((a,b)=>order.indexOf(a)-order.indexOf(b))
+  return {ordered,tables,legacy}
+}
+
 export function restoreDatabase(db:DatabaseSync,source:string) {
   if(!existsSync(source)||resolve(source)===db.location())throw new Error('请另选一份有效的本地备份。')
-  // Only import row values into our own tables, never install executable schema
-  // objects from a backup. Restore is a single transaction including sequences.
-  const current=db.prepare("SELECT name,sql FROM main.sqlite_schema WHERE type='table' ORDER BY name").all()
-  db.prepare('ATTACH DATABASE ? AS saved').run(source)
+  let attached=false
   try {
-    if(db.prepare('PRAGMA saved.application_id').get()?.application_id!==APPLICATION_ID ||
-      db.prepare('PRAGMA saved.user_version').get()?.user_version!==VERSION ||
-      db.prepare("SELECT 1 FROM saved.sqlite_schema WHERE type IN ('view','trigger')").get() ||
-      db.prepare('PRAGMA saved.quick_check').get()?.quick_check!=='ok') throw new Error()
-    const tables=db.prepare("SELECT name,sql FROM saved.sqlite_schema WHERE type='table' ORDER BY name").all()
-    if(JSON.stringify(current)!==JSON.stringify(tables)) throw new Error()
-    // Insert parents first. Rebuild the special sequence table last, since
-    // SQLite also updates its rows while inserting explicit AUTOINCREMENT IDs.
-    const order=['data_problems','coach_threads','source_file','data_submissions','data_practices','coach_messages','source_snapshot']
-    const rank=(n:unknown)=>order.indexOf(String(n))
-    const ordered=current.filter(r=>r.name!=='sqlite_sequence').sort((a,b)=>rank(a.name)-rank(b.name))
+    db.prepare('ATTACH DATABASE ? AS saved').run(source)
+    attached=true
+    // Check and copy the same read snapshot. Only insert values into local tables.
     db.exec('BEGIN')
-    try {
-      for(const {name} of ordered.toReversed()){
-        if(typeof name!=='string'||!/^[a-z_]+$/.test(name))throw new Error()
-        db.exec(`DELETE FROM main."${name}"`)
-      }
-      for (const {name} of ordered)db.exec(`INSERT INTO main."${name}" SELECT * FROM saved."${name}"`)
-      db.exec('DELETE FROM main.sqlite_sequence; INSERT INTO main.sqlite_sequence SELECT * FROM saved.sqlite_sequence')
-      if(db.prepare('PRAGMA main.foreign_key_check').get())throw new Error()
-      db.exec('COMMIT')
-    } catch(error) {
-      if(db.isTransaction)db.exec('ROLLBACK')
-      throw error
+    if(db.prepare('PRAGMA saved.application_id').get()?.application_id!==APPLICATION_ID ||
+       db.prepare('PRAGMA saved.user_version').get()?.user_version!==VERSION)throw new Error()
+    const {ordered,tables,legacy}=restorePlan(db)
+    const dataVersion=(schema:'main'|'saved')=>db.prepare(
+      `SELECT value FROM ${schema}.data_meta WHERE key='schema_version'`).get()?.value
+    if(dataVersion('saved')!==dataVersion('main') ||
+       db.prepare('PRAGMA saved.integrity_check').get()?.integrity_check!=='ok' ||
+       db.prepare('PRAGMA saved.foreign_key_check').get())throw new Error()
+    for(const name of ordered.toReversed()){
+      if(!/^[a-z_]+$/.test(name))throw new Error()
+      db.exec(`DELETE FROM main."${name}"`)
     }
+    for(const name of ordered) {
+      if(!tables.includes(name))continue
+      const extra=legacy && name==='coach_messages'?', NULL':''
+      db.exec(`INSERT INTO main."${name}" SELECT *${extra} FROM saved."${name}"`)
+    }
+    db.exec('DELETE FROM main.sqlite_sequence; INSERT INTO main.sqlite_sequence SELECT * FROM saved.sqlite_sequence')
+    if(db.prepare('PRAGMA main.foreign_key_check').get())throw new Error()
+    db.exec('COMMIT')
   } catch {
-    throw new Error('恢复失败。请使用相同版本导出的完整数据库备份，当前数据已保留。')
+    if(attached && db.isTransaction)db.exec('ROLLBACK')
+    throw new Error('恢复失败。请使用兼容版本导出的完整数据库备份，当前数据已保留。')
   } finally {
-    db.exec('DETACH DATABASE saved')
+    if(attached)db.exec('DETACH DATABASE saved')
   }
 }
 
@@ -80,10 +114,17 @@ export function exportData(services:Pick<Services,'data'|'vp'|'coach'>,dest:stri
   const {data,vp,coach}=services
   const contests=vp.getVPHistory({limit:200})
   for(let i=200;i<contests.total;i+=200)contests.sessions.push(...vp.getVPHistory({limit:200,offset:i}).sessions)
+  const training=coach.sessions({limit:200})
+  while(training.length && training.length%200===0) {
+    const next=coach.sessions({limit:200,offset:training.length})
+    if(!next.length)break
+    training.push(...next)
+  }
   const exported={
     format:'ACM-PvP',version:VERSION,exportedAt:new Date().toISOString(),
-    ...data.snapshot(),vp:contests,training:coach.sessions({limit:200}),review:coach.reviewQueue(),
+    ...data.snapshot(),vp:contests,training,review:coach.reviewQueue(),
     conversations:coach.threads().map(({id})=>coach.messages({id})),
+    coachMemories:coach.memories(),
   }
   atomicFile(dest,file=>writeFileSync(file,JSON.stringify(exported,null,2),{mode:0o600}))
 }

@@ -1,5 +1,6 @@
 import type { Assistance, Practice, Problem } from '../data/api'
 import type { Platform } from '../shared/types'
+import type { DifficultyBand } from './difficulty'
 
 export type TopicLevel = 'collecting' | 'revisit' | 'stable' | 'building'
 export interface Topic {
@@ -44,16 +45,14 @@ export interface RecommendInput {
   minutes?: number
   blind?: boolean
   tag?: string
+  band?: DifficultyBand
   min?: number
   max?: number
   platform?: Platform
   count?: number
   sourceId?: string
-  forceLocal?: boolean
-  /** A manually assembled set can also contain previously seen questions. */
-  problemIds?: string[]
   excludeIds?: string[]
-  /** User instructions for AI reranking. Links and problem IDs must still come from the catalog. */
+  /** User instructions for personalized AI selection. Links and problem IDs must still come from the catalog. */
   preference?: string
 }
 export interface TrainingItem {
@@ -75,6 +74,8 @@ export interface TrainingItem {
 }
 export interface TrainingSet {
   id: number
+  /** Contiguous 1-based display order within the current scope; id stays the DB primary key. */
+  displayNo?: number
   createdAt: number
   minutes: number
   blind: boolean
@@ -110,14 +111,29 @@ export type CoachAction = 'hint' | 'explain' | 'review' | 'note' | 'vp' | 'analy
 export interface ChatInput {
   text: string
   threadId?: number
-  problemId?: string
-  vpId?: string
+  /** Omit to keep the current association, null to clear it. */
+  problemId?: string | null
+  vpId?: string | null
   blind?: boolean
   action?: CoachAction
   /** Only valid with a specific problem and permission in the app settings. */
   includeCode?: boolean
   codeId?: number
   codePreview?: string
+}
+export interface CoachMemory {
+  id: number
+  content: string
+  tags: string[]
+  sourceThreadId?: number
+  sourceProblemId?: string
+  createdAt: number
+  updatedAt: number
+}
+export interface CoachMemoryUpdate {
+  id: number
+  content: string
+  action: 'add' | 'update'
 }
 export interface ChatMessage {
   id: number
@@ -128,12 +144,14 @@ export interface ChatMessage {
   vpId?: string
   practiceId?: number
   /** When a user's note is ambiguous, let them pick and save their original words. */
-  choices?: {id: string; label: string}[]
+  choices?: {id: string; label: string; action?: 'hint' | 'explain' | 'note'}[]
   session?: TrainingSet
+  sessionDeleted?: boolean
   source?: 'model' | 'local'
   tools?: string[]
   notice?: string
   contest?: { name: string; url: string }
+  memoryUpdates?: CoachMemoryUpdate[]
 }
 export interface ChatLog {
   thread: CoachThread
@@ -142,7 +160,7 @@ export interface ChatLog {
 export interface CoachApi {
   profile(input?: Record<string, never>): CoachProfile
   recommend(input?: RecommendInput): Promise<TrainingSet>
-  sessions(input?: {limit?: number; id?: number}): TrainingSet[]
+  sessions(input?: {limit?: number; offset?: number; id?: number}): TrainingSet[]
   updateSession(input: {id: number; action: 'open' | 'reveal' | 'finish' | 'skip' | 'delete'; problemId?: string}): TrainingSet | null
   reviewQueue(input?: Record<string, never>): ReviewQueue
   schedule(input: {id: string; action: 'add' | 'remove' | ReviewFeedback}): ReviewQueue
@@ -153,5 +171,8 @@ export interface CoachApi {
   cancel(input?: Record<string, never>): void
   /** Apply a confirmed correction or remove a saved memory. Does not edit OJ submissions. */
   revise(input: {id: number; remove?: boolean; text?: string; assistance?: Assistance; minutes?: number | null; problemId?: string}): Practice | null
+  memories(input?: Record<string, never>): CoachMemory[]
+  saveMemory(input: {id?: number; content: string; tags?: string[]}): CoachMemory
+  deleteMemory(input: {id: number}): void
 }
 export type CoachService = CoachApi

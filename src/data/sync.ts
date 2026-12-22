@@ -6,6 +6,7 @@ import type {Account, Platform} from '../shared/types'
 import type {Store} from './store'
 import {extractLuogu, parseAT, parseCF, parseLuogu} from './ojparse'
 import {fetchCatalog, getLuoguTags} from './catalog'
+import {baseline} from '../vp/official'
 import {fetchRatings} from './official'
 
 type Row = NonNullable<ReturnType<typeof parseCF>>
@@ -24,6 +25,13 @@ const object = (value: unknown): Record<string, unknown> | null =>
     ? value as Record<string, unknown> : null
 const reason = (error: unknown) =>
   error instanceof Error && error.message ? error.message : '未知错误'
+
+function ensureCatalogItems<T>(items: T[]): T[] {
+  if (items.length === 0) {
+    throw new Error('没有读取到可用的题目，已保留原有题库。')
+  }
+  return items
+}
 
 export class SyncEngine implements Pick<DataApi, 'status' | 'sync' | 'syncCatalog'> {
   private locks = new Map<Platform, Promise<void>>()
@@ -52,6 +60,7 @@ export class SyncEngine implements Pick<DataApi, 'status' | 'sync' | 'syncCatalo
       const account = accounts.find(item => item.platform === platform)?.handle ?? ''
       const state = account ? this.accountState(platform, account) : null
       const catalog = this.catalogState(platform)
+      const catalogSize = this.store.catalogSize(platform)
       return {
         platform, account,
         running: this.locks.has(platform),
@@ -60,8 +69,8 @@ export class SyncEngine implements Pick<DataApi, 'status' | 'sync' | 'syncCatalo
         warning: state?.warning ?? null,
         hasMore: state?.hasMore ?? false,
         submissions: account ? this.store.count(platform, account) : 0,
-        catalogSize: this.store.catalogSize(platform),
-        catalogAt: catalog.at,
+        catalogSize,
+        catalogAt: catalogSize ? catalog.at : null,
         catalogRunning: this.catalogLocks.has(platform),
         catalogError: catalog.error,
       }
@@ -134,18 +143,22 @@ export class SyncEngine implements Pick<DataApi, 'status' | 'sync' | 'syncCatalo
       state.lastSuccess = now()
       state.error = null
       this.saveAccount(platform, handle, state)
-      if (platform !== 'luogu') {
-        try {
-          this.sameAccount(platform, handle)
-          this.store.ratings(await fetchRatings(this.ctx, platform, handle))
-        } catch (error) {
-          const warning = `官方分同步失败：${reason(error)}`
-          state.warning = state.warning ? `${state.warning}；${warning}` : warning
-        }
-        this.saveAccount(platform, handle, state)
-      }
     } catch (error) {
       state.error = `同步失败：${reason(error)}`
+      this.saveAccount(platform, handle, state)
+    }
+    // Official history is independent of the community submissions endpoint.
+    if (platform !== 'luogu') {
+      try {
+        this.sameAccount(platform, handle)
+        const ratings = await fetchRatings(this.ctx, platform, handle)
+        this.sameAccount(platform, handle)
+        this.store.ratings(ratings)
+        baseline(this.ctx.db, platform, handle, ratings.at(-1)?.newRating ?? null)
+      } catch (error) {
+        const warning = `官方分同步失败：${reason(error)}`
+        state.warning = state.warning ? `${state.warning}；${warning}` : warning
+      }
       this.saveAccount(platform, handle, state)
     }
   }
@@ -282,12 +295,12 @@ export class SyncEngine implements Pick<DataApi, 'status' | 'sync' | 'syncCatalo
   private async runCatalog(platform: Platform, full: boolean): Promise<void> {
     const state = this.catalogState(platform)
     state.error = null
-    if (full) state.nextPage = 1
+    if (full || !this.store.catalogSize(platform)) state.nextPage = 1
     this.saveCatalog(platform, state)
     try {
       if (platform !== 'luogu') {
         const result = await fetchCatalog(this.ctx, platform)
-        this.store.catalog(result.items)
+        this.store.catalog(ensureCatalogItems(result.items))
         state.nextPage = 1
         state.at = now()
         this.saveCatalog(platform, state)
@@ -298,7 +311,7 @@ export class SyncEngine implements Pick<DataApi, 'status' | 'sync' | 'syncCatalo
         const result = await fetchCatalog(this.ctx, platform, page)
         if (result.nextPage !== null && (!Number.isInteger(result.nextPage)
           || result.nextPage < 1)) throw new Error('洛谷题录返回了无效的分页游标。')
-        this.store.catalog(result.items)
+        this.store.catalog(ensureCatalogItems(result.items))
         state.at = now()
         state.nextPage = result.nextPage ?? 1
         this.saveCatalog(platform, state)

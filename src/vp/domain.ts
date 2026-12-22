@@ -20,6 +20,8 @@ export interface Board extends Contest {
   field: Opponent[]
   missedRated: number
   ownOfficial: boolean
+  officialResult?: Personal
+  fetchedAt?: number
   tasks: {index: string; key: string; max: number}[]
   /** Calibrated score rules, including all alternatives if the evidence is ambiguous. */
   models: (10 | 20 | 'normal' | 'scaled')[]

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChatLog } from './api'
 import {
   AlertCircle,
   BookOpen,
   Bot,
+  Brain,
   Check,
   ChevronRight,
   Clock,
@@ -36,7 +37,7 @@ import { api, toast, useRevision } from '../shared/ui'
 import { Markdown } from '../shared/Markdown'
 import type { Platform } from '../shared/types'
 import { platformName } from '../shared/types'
-import type { Assistance, Practice, ProblemDetails, SourceFile } from '../data/api'
+import type { ProblemDetails, SourceFile } from '../data/api'
 import type {
   ChatInput,
   ChatMessage,
@@ -46,36 +47,33 @@ import type {
 } from './api'
 import './coach.css'
 
-type ComposerAction = CoachAction | 'chat'
+type ComposerMode = 'chat' | 'note'
+type PresetAction = 'vp' | 'review' | 'analyse'
 type Go = PageProps['go']
 
-const ACTION_LABELS: Record<ComposerAction, string> = {
-  chat: '自由交流',
-  hint: '给我提示',
-  explain: '讲解思路',
-  review: '复盘题目',
-  note: '补记 / 卡点',
+const MODE_LABELS: Record<ComposerMode, string> = {
+  chat: '对话',
+  note: '记卡点',
+}
+
+const MODE_HELP: Record<ComposerMode, string> = {
+  chat: '自由问答、选题、推荐 VP、复盘或分析近况，自动识别意图。',
+  note: '本地直存自述原话到 L2 跨对话记忆，无需模型。',
+}
+
+const PRESET_LABELS: Record<PresetAction, string> = {
   vp: '赛后复盘',
+  review: '复盘题目',
   analyse: '分析近况',
 }
 
-const ACTION_HELP: Record<ComposerAction, string> = {
-  chat: '可以让我选题、查笔记或看简报。开放式问答需要连接模型。',
-  hint: '让模型逐步给出提示，先不揭晓完整解法。',
-  explain: '让模型讲清解题思路和为什么这样做是对的。',
-  review: '关联一道题，让模型结合提交和补记复盘。未连接模型时显示整体简报。',
-  note: '写下题号、卡在哪里、用了多久或是否看过题解。没有提交也能保存。',
-  vp: '结合本场虚拟参赛记录回顾比赛。',
-  analyse: '汇总多道题的练习情况、常见卡点和待复习题目。',
-}
-
-const PENDING_LABELS: Record<ComposerAction, string> = {
+const PENDING_LABELS: Record<CoachAction | 'chat', string> = {
   chat: '教练正在思考…',
   hint: '正在生成分级提示…',
   explain: '正在整理讲解…',
   review: '正在整理复盘…',
-  note: '正在保存补记…',
-  vp: '正在复盘 VP…',
+  note: '正在保存卡点…',
+  vp: '正在赛后复盘…',
   analyse: '正在分析训练记录…',
 }
 
@@ -91,9 +89,13 @@ const SESSION_MODE: Record<TrainingSet['mode'], string> = {
   manual: '手动组题',
 }
 
-function parseAction(value: string | undefined): ComposerAction {
-  if (value === 'hint' || value === 'explain' || value === 'review' || value === 'note' || value === 'vp' || value === 'analyse') return value
-  return 'chat'
+function parseInitialParams(value: string | undefined): {
+  mode: ComposerMode
+  preset: PresetAction | null
+} {
+  if (value === 'note') return { mode: 'note', preset: null }
+  if (value === 'vp' || value === 'review' || value === 'analyse') return { mode: 'chat', preset: value }
+  return { mode: 'chat', preset: null }
 }
 
 function errorText(error: unknown, fallback: string): string {
@@ -122,20 +124,19 @@ function platformLabel(platform: Platform): string {
 
 interface SessionCardProps {
   session: TrainingSet
-  blind: boolean
   openingLink: string | null
   go: Go
   onOpenLink: (url: string,id:string) => void
 }
 
-function SessionCard({ session, blind, openingLink, go, onOpenLink }: SessionCardProps) {
-  const concealed = blind && session.blind && !session.revealedAt
+function SessionCard({ session, openingLink, go, onOpenLink }: SessionCardProps) {
+  const concealed = session.blind && !session.revealedAt
   return (
     <div className="dlg-session">
       <div className="between">
         <div className="row">
           <Flag size={15} />
-          <strong>训练单 #{session.id}</strong>
+          <strong>训练单 #{session.displayNo ?? session.id}</strong>
           <span className="badge blue">{SESSION_STATUS[session.status]}</span>
         </div>
         <button type="button" className="btn small ghost" onClick={() => go('train', { id: String(session.id) })}>
@@ -207,12 +208,15 @@ export default function Page({ params, go }: PageProps) {
 
 function CoachPage({ params, go }: PageProps) {
   const revision = useRevision('coach', 'data', 'app')
+  const [initial] = useState(() => parseInitialParams(params.action))
   const [threads, setThreads] = useState<CoachThread[]>([])
+  const [memoryStats, setMemoryStats] = useState<{ notes: number; coachMemories: number; mistakes: number; due: number } | null>(null)
   const [log, setLog] = useState<ChatLog | null>(null)
   const [problem, setProblem] = useState(params.id ?? '')
   const [vp, setVp] = useState(params.vpId ?? '')
   const [text, setText] = useState(params.prompt ?? '')
-  const [action, setAction] = useState<ComposerAction>(() => parseAction(params.action))
+  const [mode, setMode] = useState<ComposerMode>(initial.mode)
+  const [pendingPreset, setPendingPreset] = useState<PresetAction | null>(initial.preset)
   const [blind, setBlind] = useState(true)
   const [model, setModel] = useState({ configured: false, allowCode: false })
   const [pending, setPending] = useState<ChatInput | null>(null)
@@ -233,14 +237,27 @@ function CoachPage({ params, go }: PageProps) {
   const disabled = busy || !!pending
   const canCode = model.configured && model.allowCode && !!problem
   const messages = log?.messages ?? []
-  const actions = useMemo(() => (Object.keys(ACTION_LABELS) as ComposerAction[]).filter(a => a !== 'vp' || vp), [vp])
 
   useEffect(() => {
     let live = true
     api.coach.threads().then(t => { if (live) setThreads(t) }).catch(reportError)
     api.app.settings().then(s => { if (live) setModel({configured:s.model.configured,allowCode:s.allowCode}) }).catch(reportError)
+    Promise.all([api.coach.profile({}), api.coach.memories()]).then(([p, mems]) => {
+      if (!live) return
+      setMemoryStats({ notes: p.memories.length, coachMemories: mems.length, mistakes: p.mistakes.length, due: p.summary.due })
+    }).catch(() => {})
     return () => { live = false }
   }, [revision, refresh])
+
+  useEffect(() => {
+    if (!log || pending || !log.messages.some(message => message.session)) return
+    let live = true
+    const id = log.thread.id
+    api.coach.messages({ id }).then(next => {
+      if (live && !locked.current) setLog(previous => previous?.thread.id === id ? next : previous)
+    }).catch(reportError)
+    return () => { live = false }
+  }, [revision, log?.thread.id, pending])
 
   useEffect(() => {
     let live = true
@@ -277,31 +294,49 @@ function CoachPage({ params, go }: PageProps) {
 
   function reset(next: ChatLog | null = null) {
     setLog(next); setProblem(next?.thread.problemId ?? ''); setVp(next?.thread.vpId ?? '')
-    setText(''); setAction('chat'); setFailure(''); setDialog(null); setBlind(true)
+    setText(''); setMode('chat'); setPendingPreset(null); setFailure(''); setDialog(null); setBlind(true)
     requestAnimationFrame(() => input.current?.focus())
   }
 
-  async function send(mode = action, words = text, id = problem, code?: Extract<CoachDialog, { kind: 'code' }>) {
+  function resolveOutgoingAction(targetMode: ComposerMode | CoachAction): { apiAction?: CoachAction; fallbackText: string } {
+    if (targetMode === 'note') return { apiAction: 'note', fallbackText: MODE_LABELS.note }
+    if (targetMode === 'chat') {
+      if (pendingPreset) return { apiAction: pendingPreset, fallbackText: PRESET_LABELS[pendingPreset] }
+      return { apiAction: undefined, fallbackText: MODE_LABELS.chat }
+    }
+    return { apiAction: targetMode, fallbackText: PENDING_LABELS[targetMode] }
+  }
+
+  async function send(targetMode: ComposerMode | CoachAction = mode, words = text, id = problem, code?: Extract<CoachDialog, { kind: 'code' }>) {
     if (locked.current) return
-    if (!words.trim() && (mode === 'chat' || mode === 'note')) {
-      toast(mode === 'note' ? '请写下想记录的卡点' : '请输入消息', 'info'); input.current?.focus(); return
+    const { apiAction, fallbackText } = resolveOutgoingAction(targetMode)
+    if (!words.trim() && (targetMode === 'chat' || targetMode === 'note') && !apiAction) {
+      toast('请输入消息', 'info'); input.current?.focus(); return
+    }
+    if (!words.trim() && targetMode === 'note') {
+      toast('请写下想记录的卡点', 'info'); input.current?.focus(); return
     }
     if (code && (!canCode || !files.some(f => f.id === code.file.id && f.problemId === id))) {
       setDialog(null); toast('源码权限或文件关联已变化，请重新选择', 'error'); return
     }
+    const previousPreset = pendingPreset
     const request: ChatInput = {
-      text: words.trim() ? words : ACTION_LABELS[mode], threadId: log?.thread.id,
-      problemId: id || undefined, vpId: vp || undefined, blind, action: mode === 'chat' ? undefined : mode,
+      text: words.trim() ? words : fallbackText, threadId: log?.thread.id,
+      problemId: id || null, vpId: vp || null, blind, action: apiAction,
       ...(code ? { includeCode: true, codeId: code.file.id, codePreview: code.preview } : {}),
     }
     locked.current = true; cancelled.current = false
     setDialog(null); setFailure(''); setPending({ ...request, codePreview: undefined }); setText('')
     try {
       const next = await api.coach.chat(request)
-      setLog(next); setProblem(id || next.thread.problemId || ''); setVp(vp || next.thread.vpId || '')
-      setAction('chat')
+      setLog(next); setProblem(next.thread.problemId ?? ''); setVp(next.thread.vpId ?? '')
+      setMode('chat')
+      setPendingPreset(null)
     } catch (e) {
-      setText(words); setAction(mode); setProblem(id)
+      setText(words)
+      if (targetMode === 'chat' || targetMode === 'note') setMode(targetMode)
+      setPendingPreset(previousPreset)
+      setProblem(id)
       setFailure(cancelled.current ? '已取消，输入已恢复。' : errorText(e, '发送失败，请重试'))
     } finally {
       locked.current = false; setPending(null); setRefresh(n => n + 1)
@@ -346,21 +381,34 @@ function CoachPage({ params, go }: PageProps) {
         </div>
         {m.content && <Markdown>{m.content}</Markdown>}
         {m.notice && <div className="dlg-notice">{m.notice}</div>}
-        {m.session && <SessionCard session={m.session} blind={blind} openingLink={opening} go={go}
+        {m.sessionDeleted && <div className="dlg-session muted">训练单（已删除）</div>}
+        {m.session && <SessionCard session={m.session} openingLink={opening} go={go}
           onOpenLink={(url, id) => void openLink(url, m.session?.id, id)} />}
         <div className="dlg-message-actions row">
           {pid && <button className="btn small ghost" onClick={() => go('problem', { id: pid })}><BookOpen size={13} />{pid}</button>}
-          {m.vpId && <button className="btn small ghost" onClick={() => go('vp', { id: m.vpId! })}><Swords size={13} />查看 VP</button>}
+          {m.vpId && <button className="btn small ghost" onClick={() => go('vp', { id: m.vpId! })}><Swords size={13} />查看场次</button>}
           {m.contest && <button className="btn small ghost" disabled={!!opening} onClick={() => void openLink(m.contest!.url)}><ExternalLink size={13} />{m.contest.name}</button>}
           {original && m.choices?.map(c => <button key={c.id} className="btn small" disabled={disabled}
-            onClick={() => void send('note', original.content, c.id)}><Check size={13} />{c.label}</button>)}
+            onClick={() => void send(c.action ?? (/提示或讲解/.test(m.content) ? 'hint' : 'note'), original.content, c.id)}><Check size={13} />{c.label}</button>)}
           {!user && pid && !m.choices?.length && <button className="btn small ghost" disabled={disabled}
-            onClick={() => void send('explain', '', pid)}><Lightbulb size={13} />讲解</button>}
+            onClick={() => void send('hint', '', pid)}><Lightbulb size={13} />提示</button>}
           {m.practiceId && (removed.includes(m.practiceId) ? <span className="muted">记忆已删除</span> : <>
             {pid && <button className="btn small ghost" onClick={() => go('problem', { id: pid })}><Pencil size={13} />编辑记忆</button>}
             <button className="btn small ghost danger" disabled={disabled} onClick={() => setDialog({ kind: 'memory', id: m.practiceId! })}><Trash2 size={13} />删除记忆</button>
           </>)}
         </div>
+        {m.memoryUpdates && m.memoryUpdates.length > 0 && (
+          <button
+            type="button"
+            className="dlg-memory-updated"
+            onClick={() => go('insights', { tab: 'coachMemories' })}
+            title="查看、编辑或删除已保存的长期记忆"
+          >
+            <Brain size={13} />
+            <span>当时更新的记忆（{m.memoryUpdates.length} 条）：{m.memoryUpdates.map(item => item.content).join('；')}</span>
+            <ChevronRight size={13} />
+          </button>
+        )}
       </div>
     </article>
   }
@@ -382,6 +430,20 @@ function CoachPage({ params, go }: PageProps) {
           </div>)}
           {!threads.length && <p className="muted">暂无历史对话</p>}
         </div>
+        {memoryStats && (
+          <button
+            type="button"
+            className="dlg-memory-bar"
+            title="L1 当前对话（临时上下文）｜L2 卡点笔记（跨对话原话记忆，删改即时生效）｜L3 长期记忆与教练画像（跨对话沉淀规律、统计状态与待复习，用户可删改）"
+            onClick={() => go('insights')}
+          >
+            <Brain size={14} />
+            <span>
+              跨对话记忆：{memoryStats.notes} 条卡点 · {memoryStats.coachMemories} 条长期记忆 · {memoryStats.mistakes} 类规律
+              {memoryStats.due > 0 ? ` · ${memoryStats.due} 待复习` : ''}
+            </span>
+          </button>
+        )}
       </aside>
       <main className="dlg-chat card">
         <div className="dlg-toolbar between">
@@ -389,9 +451,10 @@ function CoachPage({ params, go }: PageProps) {
             <button className="btn small" disabled={disabled} onClick={() => { setQuery(''); setResults([]); setDialog({ kind: 'problem' }) }}><Link size={14} />{problem || '关联题目'}</button>
             {problem && <><button className="icon-btn" title="题目详情" onClick={() => go('problem', { id: problem })}><ExternalLink size={14} /></button>
               <button className="icon-btn" title="取消关联" disabled={disabled} onClick={() => setProblem('')}><X size={14} /></button></>}
-            {vp && <button className="btn small ghost" onClick={() => go('vp', { id: vp })}><Swords size={14} />VP {vp}</button>}
+            {vp && <><button className="btn small ghost" onClick={() => go('vp', { id: vp })}><Swords size={14} />{vp.startsWith('official:') ? '正式赛' : 'VP'} {vp}</button>
+              <button className="icon-btn" title="退出赛后复盘" disabled={disabled} onClick={() => { setVp(''); if (pendingPreset === 'vp') setPendingPreset(null) }}><X size={14} /></button></>}
           </div>
-          <div className="segmented">
+          <div className="segmented" title="设置下一次选题模式，已有盲练题需在训练单中揭晓">
             <button className={blind ? 'active' : ''} disabled={disabled} onClick={() => setBlind(true)}><EyeOff size={14} />盲练</button>
             <button className={!blind ? 'active' : ''} disabled={disabled} onClick={() => setBlind(false)}><Eye size={14} />明示</button>
           </div>
@@ -399,9 +462,9 @@ function CoachPage({ params, go }: PageProps) {
         <div className="dlg-messages" ref={scroll} role="log" aria-live="polite">
           {!messages.length && !pending && <div className="dlg-welcome">
             <Bot size={34} /><h2>今天想练什么？</h2>
-            <p className="muted">{model.configured ? '关联题目，获取提示、讲解或复盘。' : '无需 API Key 即可记卡点、看简报。推荐训练会根据你的题史和卡点，从本地题库选题。'}</p>
+            <p className="muted">{model.configured ? '直接提问即可自动识别意图：选题、VP、提示、讲解或复盘。' : '无需 API Key 即可记卡点、看简报、推荐 VP 或按题号重做原题；个性化 AI 选题、提示与讲解请先配置模型。'}</p>
             <div className="row">
-              <button className="btn" disabled={disabled} onClick={() => { setAction('note'); input.current?.focus() }}><NotebookPen size={15} />记卡点</button>
+              <button className="btn" disabled={disabled} onClick={() => { setMode('note'); setPendingPreset(null); input.current?.focus() }}><NotebookPen size={15} />记卡点</button>
               <button className="btn" disabled={disabled} onClick={() => void send('chat', '推荐一组训练题')}><Flag size={15} />推荐训练</button>
               <button className="btn" disabled={disabled} onClick={() => void send('analyse', '查看训练简报')}><Sparkles size={15} />训练简报</button>
             </div>
@@ -414,10 +477,33 @@ function CoachPage({ params, go }: PageProps) {
           </div>}
         </div>
         <div className="dlg-composer">
-          <div className="dlg-actions row">{actions.map(a => <button key={a} disabled={disabled} title={ACTION_HELP[a]}
-            className={`btn small ${action === a ? 'primary' : 'ghost'}`} onClick={() => { setAction(a); input.current?.focus() }}>{ACTION_LABELS[a]}</button>)}</div>
+          <div className="dlg-actions between">
+            <div className="dlg-mode-row row">
+              <div className="segmented">
+                {(['chat', 'note'] as ComposerMode[]).map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={mode === m ? 'active' : ''}
+                    disabled={disabled}
+                    title={MODE_HELP[m]}
+                    onClick={() => { setMode(m); setPendingPreset(null); input.current?.focus() }}
+                  >
+                    {m === 'chat' ? <MessageSquare size={14} /> : <NotebookPen size={14} />}
+                    {MODE_LABELS[m]}
+                  </button>
+                ))}
+              </div>
+              {mode === 'chat' && pendingPreset && (
+                <span className="badge blue dlg-preset-chip">
+                  {PRESET_LABELS[pendingPreset]}
+                  <button type="button" className="dlg-preset-clear" title="清除预设动作" onClick={() => setPendingPreset(null)}><X size={11} /></button>
+                </span>
+              )}
+            </div>
+          </div>
           <textarea ref={input} className="dlg-input field" rows={3} disabled={disabled} value={text}
-            placeholder={action === 'note' ? '写下原话，例如：没想到用前缀和…' : `${ACTION_LABELS[action]} · Enter 发送，Shift + Enter 换行`}
+            placeholder={mode === 'note' ? '写下原话，例如：CF4A 没想到奇偶特判…（本地直存 L2 记忆）' : `${pendingPreset ? PRESET_LABELS[pendingPreset] : '自由对话（直接提问即可，需要讲解请直说）'} · Enter 发送，Shift + Enter 换行`}
             onChange={e => { setText(e.target.value); setFailure('') }}
             onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
             onKeyDown={e => {
@@ -462,11 +548,11 @@ function CoachPage({ params, go }: PageProps) {
             <strong>{problem} · {fileName(dialog.file.relativePath)}</strong>
             <p className="muted">仅本次向模型发送以下源码（最多前 12000 字符）。请检查是否包含敏感信息。</p>
             <pre className="dlg-code-preview">{dialog.preview}</pre>
-          </> : <p>{dialog.kind === 'thread' ? `将永久删除「${dialog.thread.title}」及其消息。` : '将删除这条练习记忆，不影响原站提交记录。此操作不可撤销。'}</p>}
+          </> : <p>{dialog.kind === 'thread' ? `将永久删除「${dialog.thread.title}」及其消息。` : '删除后，教练不再召回这条卡点。原站提交、长期记忆、旧聊天及已生成的导出和备份仍会保留。'}</p>}
           <div className="dlg-modal-actions row">
             <button className="btn" disabled={busy} onClick={() => setDialog(null)}>取消</button>
-            {dialog.kind === 'code' ? <button className="btn primary" disabled={busy || !canCode || !dialog.preview || (!text.trim() && (action === 'chat' || action === 'note'))}
-              onClick={() => void send(action, text, problem, dialog)}>仅本次附带源码发送</button>
+            {dialog.kind === 'code' ? <button className="btn primary" disabled={busy || !canCode || !dialog.preview || (!text.trim() && (mode === 'note' || !pendingPreset))}
+              onClick={() => void send(mode, text, problem, dialog)}>仅本次附带源码发送</button>
               : <button className="btn danger" disabled={busy} onClick={confirmDelete}>确认删除</button>}
           </div>
         </>}

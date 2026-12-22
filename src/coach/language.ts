@@ -111,27 +111,50 @@ export function asksHelp(text: string) {
     !/(?:不要|不用|别|无需|不需要|不想)(?:给|告诉|提示|讲|解|看|分析|剧透)/.test(text)
 }
 
-export function reportsPractice(text: string) {
-  if (/想(?:做|刷|练|写|来)|帮我(?:选|挑|找|推)|给我(?:选|挑|来|找)|想要|常(?:见|犯).{0,4}错/.test(text) && !/卡了|没想到|写错|看了题解/.test(text)) return false
-  if (/(?:不要|不必|不用|别|无需)(?:帮我)?(?:保|记)|(?:^|[ ,.，。!！])(?:如果|假如|假设|比如|举个例子)|\?|？|哪(?:些|里|题)|为什么|怎么(?:做|写|想|解|改|推)|有没|能否|帮我分析/.test(text)) return false
-  return /(?:复盘[:：]|补记|记一下|帮我记|记录一下|我(?:写|做|刷|解|看|尝试|碰|学|想到)|我.{0,6}(?:想|卡|会|解|写|过|wa|ac)|没(?:看|过|做|交|提交|想到|思路|头绪|写|清|考虑)|卡(?:了|在|住)|忘(?:记|了)|才(?:发现|做|过|知道|懂|想通)|想了|想不(?:到|出)|一直(?:想|在|没|WA)|(?:看|读|靠|参考|翻|问)了|(?:没|不)会|(?:一发|自己|独立|看题解|一次)(?:过|AC|做|解|写|想|才)|看题解|写错|做错|搞错|调了|过了|做对|AC了|才写出来|死循环|越界|开小|溢出)/i.test(text)
+const CLAUSE_SPLIT = /[，。！？；：,.!?;:—…\n]+/
+const END = '(?:(?:这[个条段次轮题道句事]|本[轮次题]|它们|它)?[了啦呀啊吧哈哦呢吗]{0,2})?$'
+const VERB = `(?:记录|保存|存档|归档|提炼|沉淀|留档|留存|入库|落盘|记住|记下|记[入到进在成]|记(?:新|这次的?)?卡点|记一笔|存[入到进盘着]|存下(?:来)?|记${END}|存${END})`
+const OBJ_VERB = `(?:写入|写[入进到]|更新|加入|放[入进]|添加)[^不别]{0,10}(?:记忆|笔记|档案|记录|错题|卡点|知识库)`
+const ACTION = `(?:${VERB}|${OBJ_VERB})`
+const STRONG_RE = new RegExp(`(?:请勿|切勿|勿|禁止|不许|不准|不要|别|不用|不必|不需要|无需|无须|不希望|不想|不愿|拒绝).{0,16}?${ACTION}`)
+const BARE_RE = new RegExp(`不(?:被|再|予|做|作|进行)?${ACTION}`)
+
+export function declinesRecording(text: string): boolean {
+  if (!text) return false
+  if (/仅本次对话|只聊聊|只聊不存|不要留下.{0,6}(?:记录|记忆)/.test(text)) return true
+  return text.replace(/[^\S\n]+/g, '').split(CLAUSE_SPLIT).some((clause) => {
+    if (!clause) return false
+    const cleaned = clause
+      .replace(/(?:不用|无需|不必|不需要)(?:再|额外|单独)?(?:保存|记录)(?:中间(?:结果|变量|状态|值)|临时变量|状态数组|前缀和|下标|索引)/g, '')
+      .replace(/(?:要不要|需不需要|用不用)/g, '')
+      .replace(/(?:不要|别|请勿|切勿|勿|不用|不必|无需|无须|不能|不许|不准).{0,6}?忘(?:记|了|掉|却)/g, '')
+      .replace(/(?:不要|别|不能|不许|不准|不是|并非)不(?=(?:记|存|提炼|归档|要|想|愿|用|必))/g, '')
+      .replace(/(?:为什么|为啥|怎么|凭啥|如果|若|要是|倘若|假如|假设|万一)不/g, '')
+    return STRONG_RE.test(cleaned) || BARE_RE.test(cleaned)
+  })
 }
 
-export function explicitProblems(text: string) {
-  const values: string[] = []
-  const stripped = text.replace(/https?:\/\/[^\s\u0080-\uFFFF<>()]+/gi, raw => {
-    const parsed = parseProblem(raw.replace(/[.!,?;:]+$/, ''))
-    if (parsed) values.push(parsed.id)
-    return ' '
-  })
-  const tokens = stripped.match(/(?<![A-Za-z0-9])(?:codeforces\/|cf\s*[-:]?\s*)?\d{1,5}\s*[a-z]\d?\b|(?:atcoder\/|at_)?(?:abc|arc|agc)\s*\d{1,4}[- _]?[a-z]\d?\b|(?:luogu\/)?(?:P|B|U|T)\s*\d{3,8}\b/gi)
-  for (const raw of tokens ?? []) {
-    if (/^\d+\s*h\b/.test(raw)) continue
-    const token = raw.replace(/\s/g, '').replace(/^(abc|arc|agc)(\d+)[- _]?([a-z]\d?)$/i, '$1$2_$3')
+export function reportsPractice(text: string) {
+  if (declinesRecording(text)) return false
+  if (/想(?:做|刷|练|写|来)|帮我(?:选|挑|找|推)|给我(?:选|挑|来|找)|想要|常(?:见|犯).{0,4}错/.test(text) && !/卡了|没想到|写错|看了题解/.test(text)) return false
+  if (/(?:不要|不必|不用|别|无需)(?:帮我)?(?:保|记)|(?:^|[ ,.，。!！])(?:如果|假如|假设|比如|举个例子)|\?|？|哪(?:些|里|题)|为什么|怎么(?:做|写|想|解|改|推)|有没|能否|帮我分析/.test(text)) return false
+  return /(?:复盘[:：]|补记|记一下|帮我记|记一笔|记录一下|记下来|做个记录|留个记录|我(?:写|做|刷|解|看|尝试|碰|学|想到)|我.{0,6}(?:想|卡|会|解|写|过|wa|ac)|没(?:看|过|做|交|提交|想到|思路|头绪|写|清|考虑)|卡(?:了|在|住)|忘(?:记|了)|才(?:发现|做|过|知道|懂|想通)|想了|想不(?:到|出)|一直(?:想|在|没|WA)|(?:看|读|靠|参考|翻|问)了|(?:没|不)会|(?:一发|自己|独立|看题解|一次)(?:过|AC|做|解|写|想|才)|看题解|写错|做错|搞错|调了|过了|做对|(?:做|写|刷)出来(?:过|了)|AC了|才写出来|(?:每次|总是).{0,16}(?:漏掉|漏了|写错|忘记)|死循环|越界|开小|溢出)/i.test(text)
+}
+
+export function explicitProblems(text: string): string[] {
+  // Match complete links and platform IDs before bare aliases. A mirror and its
+  // original are one reference, even when the user names both in the same turn.
+  const tokens = /https?:\/\/[^\s\u0080-\uFFFF<>()"']+|(?<![a-z0-9_/])(?:(?:codeforces|atcoder|luogu)\/[a-z0-9_-]+|(?:at_)?(?:abc|arc|agc|ahc)\s*\d{1,4}[- _]?[a-z]{1,2}\d?|(?:at_|dp_|typical90_|practice_)[a-z0-9_-]+|(?:cf\s*[-:]?\s*)?\d{1,9}\s*[a-z]\d?|(?:p|b|u|t|sp|uva|loj|qoj|gym)\s*\d{3,10})(?![a-z0-9_])/gi
+  const ids = new Map<string, string>()
+  for (const raw of text.match(tokens) ?? []) {
+    if (/^\d+\s*[hm]$/.test(raw)) continue
+    const token = raw.replace(/[.!,?;:]+$/, '').replace(/\s+/g, '').replace(/^cf[-:]/i,'cf')
     const parsed = parseProblem(token)
-    if (parsed) values.push(parsed.id)
+    if (!parsed) continue
+    const prior = ids.get(parsed.canonicalId)
+    if (!prior || prior === parsed.canonicalId) ids.set(parsed.canonicalId, parsed.id)
   }
-  return [...new Set(values)]
+  return [...ids.values()]
 }
 
 export type Resolution = {id?: string; options?: string[]; hasReference: boolean; dated?: string}

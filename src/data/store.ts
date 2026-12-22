@@ -192,6 +192,9 @@ export class Store {
         contest_id TEXT,
         UNIQUE (platform, key)
       );
+      CREATE TABLE IF NOT EXISTS data_catalog (
+        problem_id TEXT PRIMARY KEY REFERENCES data_problems(id) ON DELETE CASCADE
+      );
       CREATE TABLE IF NOT EXISTS data_submissions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         account TEXT NOT NULL,
@@ -504,6 +507,11 @@ export class Store {
     if (!input || typeof input !== 'object') throw new Error('题目查询条件无效')
     const filters: string[] = []
     const filterParams: SqlValue[] = []
+    if (input.syncedOnly) filters.push('p.id IN (SELECT problem_id FROM data_catalog)')
+    if (input.excludeCanonicalIds?.length) {
+      filters.push('p.canonical_id NOT IN (SELECT value FROM json_each(?))')
+      filterParams.push(JSON.stringify(input.excludeCanonicalIds))
+    }
     if (input.platform !== undefined) {
       filters.push('p.platform = ?')
       filterParams.push(requiredPlatform(input.platform))
@@ -595,7 +603,7 @@ export class Store {
     return { cte, params: [...activity.params, ...filterParams], statusWhere, orderBy }
   }
 
-  private listProblems(input: ProblemQuery, limit?: number): Problem[] {
+  private listProblems(input: ProblemQuery, limit?: number, includeMirrors = false): Problem[] {
     const query = this.buildProblemQuery(input)
     const params = [...query.params]
     let suffix = ''
@@ -605,20 +613,21 @@ export class Store {
     }
     return this.rows(`${query.cte}
       SELECT * FROM ranked
-      WHERE source_rank = 1${query.statusWhere}
+      WHERE ${includeMirrors ? '1' : 'source_rank = 1'}${query.statusWhere}
       ORDER BY ${query.orderBy}${suffix}`, params).map((row) => this.toProblem(row))
   }
 
-  snapshot(input: { includeCatalog?: boolean } = {}): DataSnapshot {
+  snapshot(input: { includeCatalog?: boolean; syncedOnly?: boolean } = {}): DataSnapshot {
     if (!input || typeof input !== 'object') throw new Error('快照参数无效')
     if (input.includeCatalog !== undefined && typeof input.includeCatalog !== 'boolean') {
       throw new Error('includeCatalog 必须是布尔值')
     }
     return {
       problems: this.listProblems({
-        status: input.includeCatalog ? 'all' : 'seen',
+        status: input.includeCatalog || input.syncedOnly ? 'all' : 'seen',
+        syncedOnly: input.syncedOnly,
         sort: 'recent',
-      }),
+      }, undefined, input.syncedOnly),
       submissions: this.submissionHistory(),
       practices: this.practiceHistory(),
       ratings: this.ratingHistory(),
@@ -891,7 +900,7 @@ export class Store {
     })
   }
 
-  catalog(items: Problem[]): void {
+  catalog(items: Problem[], source: 'sync' | 'starter' = 'sync'): void {
     if (!Array.isArray(items)) throw new Error('题库记录必须是数组')
     if (!items.length) return
     const normalized = items.map((item) => {
@@ -900,7 +909,11 @@ export class Store {
     })
     this.transaction(() => {
       const statement = this.ctx.db.prepare(PROBLEM_UPSERT_SQL)
-      for (const values of normalized) statement.run(...values)
+      const mark = this.ctx.db.prepare('INSERT OR IGNORE INTO data_catalog(problem_id) VALUES (?)')
+      for (const values of normalized) {
+        statement.run(...values)
+        if (source === 'sync') mark.run(values[0])
+      }
     })
   }
 
@@ -950,7 +963,7 @@ export class Store {
 
   catalogSize(platform: Platform): number {
     return rowNumber(this.row(
-      'SELECT COUNT(*) AS total FROM data_problems WHERE platform = ?',
+      'SELECT COUNT(*) AS total FROM data_problems p JOIN data_catalog c ON c.problem_id=p.id WHERE p.platform = ?',
       [requiredPlatform(platform)],
     )?.total)
   }

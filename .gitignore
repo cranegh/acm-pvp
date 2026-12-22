@@ -5,6 +5,7 @@ artifacts/
 .cache/
 coverage/
 .vite/
+.claude/
 *.db
 *.db-shm
 *.db-wal

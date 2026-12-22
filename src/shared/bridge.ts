@@ -7,7 +7,7 @@ export const procedures={
   data:['snapshot','summary','status','sync','syncCatalog','search','tags','getProblem','getStatement','savePractice',
     'deletePractice','scanCode','files','linkCode','readCode','snapshotCode','deleteCodeSnapshot'],
   vp:['getVPHistory','recommendVP','syncVP','saveVP','setVPIntegrity','removeVP'],
-  coach:['profile','recommend','sessions','updateSession','reviewQueue','schedule','chat','threads','messages','deleteThread','cancel','revise']
+  coach:['profile','recommend','sessions','updateSession','reviewQueue','schedule','chat','threads','messages','deleteThread','cancel','revise','memories','saveMemory','deleteMemory']
 } satisfies {[K in keyof Services]:(keyof Services[K])[]}
 
 export function permitted(group:string,method:string):group is keyof Services {

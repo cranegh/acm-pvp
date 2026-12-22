@@ -217,25 +217,6 @@
   background: var(--panel-2);
 }
 
-.hj-item.selected {
-  background: var(--accent-soft);
-}
-
-.hj-check {
-  display: flex;
-  align-items: center;
-  flex: none;
-  cursor: pointer;
-}
-
-.hj-check input {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
 .hj-open {
   display: flex;
   flex: 1 1 auto;
@@ -359,25 +340,6 @@
 
 .hj-empty-actions {
   flex-wrap: wrap;
-}
-
-.hj-selectbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  min-width: 0;
-  padding: 10px 14px;
-  background: var(--accent-soft);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-
-.hj-selected-count {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
 }
 
 .card.hj-timeline {

@@ -33,7 +33,9 @@ export async function fetchBoard(ctx:AppContext, platform:VPPlatform,contestId:s
   const end = first ? Date.parse(first)/1000 : NaN
   // Use an independent contest duration, if available, to check the user's entry.
   const meta = await atContest(ctx,id)
-  return parseAtBoard(board,id,account,meta?.duration ?? duration,meta?.start ?? (Number.isFinite(end)?end-duration:0),results)
+  const parsed=parseAtBoard(board,id,account,meta?.duration ?? duration,meta?.start ?? (Number.isFinite(end)?end-duration:0),results)
+  if(parsed.ownOfficial)parsed.officialResult=atOwnRow(board,parsed,account)??undefined
+  return parsed
 }
 
 const atMeta=new Map<string,{duration:number;start:number}>()

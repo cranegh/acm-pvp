@@ -67,9 +67,11 @@
 .vpp-account { max-width: 170px; font-size: 12px; font-weight: 500; }
 .vpp-badges { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .vpp-scores { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.vpp-score-label { display: block; color: var(--muted); font-size: 11px; line-height: 1.3; }
+.vpp-score-label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 11px; line-height: 1.3; }
+.vpp-rank-badge { padding: 1px 6px; font-size: 10px; line-height: 1.45; }
 .vpp-score-value { display: inline-block; margin-top: 3px; font-size: 25px; font-weight: 700; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.vpp-training { color: var(--accent); }
+.vpp-score-num { display: inline-block; }
+.vpp-training { display: inline-flex; align-items: baseline; flex-wrap: wrap; }
 .vpp-scores .vpp-delta { margin-left: 6px; }
 .vpp-delta { display: inline-block; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .vpp-delta.up { color: var(--green); }
@@ -82,18 +84,21 @@
 
 /* SVG 走势图 */
 .vpp-chart { min-width: 0; margin-top: 1px; }
-.vpp-chart svg { display: block; width: 100%; height: 112px; overflow: visible; }
-.vpp-chart .vpp-grid { stroke: var(--line); stroke-width: 1; }
-.vpp-chart .vpp-area { fill: var(--accent-soft); opacity: .7; }
+.vpp-chart svg { display: block; width: 100%; height: 116px; overflow: visible; }
+.vpp-chart .vpp-band { fill-opacity: .11; }
+.vpp-chart .vpp-band-line { stroke-width: .7; stroke-dasharray: 2 3; stroke-opacity: .38; }
+.vpp-chart .vpp-grid { stroke: var(--line); stroke-width: .8; stroke-opacity: .65; }
+.vpp-chart .vpp-axis-label { fill: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
+.vpp-chart .vpp-area { opacity: .07; }
 .vpp-chart .vpp-rate-line { fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
-.vpp-chart .vpp-perf-line { fill: none; stroke: var(--green); stroke-width: 1.7; stroke-dasharray: 4 4; stroke-linejoin: round; stroke-linecap: round; opacity: .9; }
+.vpp-chart .vpp-perf-line { fill: none; stroke: var(--muted); stroke-width: 1.35; stroke-dasharray: 3 3; stroke-linejoin: round; stroke-linecap: round; opacity: .68; }
 .vpp-chart .vpp-dot-rate { fill: var(--panel); stroke: var(--accent); stroke-width: 2; }
-.vpp-chart .vpp-dot-perf { fill: var(--green); opacity: .85; }
+.vpp-chart .vpp-dot-perf { fill: var(--muted); opacity: .9; }
 .vpp-chart-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; margin-top: 5px; color: var(--muted); font-size: 11px; }
 .vpp-chart-legend > span { display: inline-flex; align-items: center; }
 .vpp-key { display: inline-block; width: 12px; height: 2px; margin-right: 4px; border-radius: 2px; }
 .vpp-key.rate { background: var(--accent); }
-.vpp-key.perf { background: var(--green); }
+.vpp-key.perf { height: 0; border-top: 2px dashed var(--muted); background: transparent; opacity: .75; }
 .vpp-chart-range { margin-left: auto; font-variant-numeric: tabular-nums; }
 .vpp-chart-empty { display: flex; align-items: center; justify-content: center; min-height: 112px; padding: 12px; border: 1px dashed var(--line); border-radius: calc(var(--radius) * .65); background: var(--panel-2); color: var(--muted); font-size: 12px; text-align: center; }
 

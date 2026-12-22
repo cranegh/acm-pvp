@@ -1,42 +1,61 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowRight, BookOpen, CalendarClock, Check, CheckCheck, ChevronDown, ChevronUp, Clock, Cpu, ExternalLink, Eye, EyeOff, Info, Lightbulb, ListChecks, Lock, MessageSquare, Play, Plus, RefreshCw, RotateCcw, Search, SkipForward, SlidersHorizontal, Sparkles, Target, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, ArrowRight, BookOpen, CalendarClock, CheckCheck, ChevronDown, ChevronUp, Clock, Cpu, ExternalLink, Eye, EyeOff, Info, Lightbulb, ListChecks, Lock, MessageSquare, Play, Plus, RefreshCw, RotateCcw, SkipForward, Sparkles, Target, Trash2, X } from 'lucide-react';
 import type { PageProps } from '../shared/ui';
 import { api, toast, useRevision } from '../shared/ui';
 import type { Platform } from '../shared/types';
+import { fromUnixSeconds } from '../shared/time';
 import { platformName } from '../shared/types';
 import type { Problem } from '../data/api';
 import type { RecommendInput, ReviewQueue, ScheduledReview, TrainingItem, TrainingSet } from './api';
+import { bandDescription, difficultyBands, type DifficultyBand } from './difficulty';
 import './train.css';
 
 type Tab = 'select' | 'history' | 'reviews';
-type BuildMode = 'recommend' | 'criteria' | 'pick';
 type SessionAction = 'open' | 'reveal' | 'finish' | 'skip' | 'delete';
 type Query = Record<string, string | undefined>;
 type ItemHandler = (item: TrainingItem) => void;
-interface Picked { id: string; title?: string; platform?: Platform; difficulty?: number | null; tags?: string[] }
-interface DiffOption { key: string; label: string; min?: number; max?: number }
+interface DiffOption { key: string; label: string; band?: DifficultyBand; min?: number; max?: number }
 interface DiffSpec { unit: string; options: DiffOption[]; format: (value: number) => string }
 
 const TABS: Array<{ id: Tab; label: string; icon: typeof ListChecks }> = [{ id: 'select', label: '选题', icon: ListChecks }, { id: 'history', label: '最近训练', icon: Clock }, { id: 'reviews', label: '复习计划', icon: CalendarClock }];
 const PLATFORMS = Object.entries(platformName) as Array<[Platform, string]>;
+const HISTORY_PAGE = 50;
 const MINUTES = [15, 20, 30, 45, 60, 90];
 const NO_LIMIT: DiffOption = { key: '', label: '不限' };
 function levelSpec(labels: string[]): DiffSpec { return { unit: '难度', options: [NO_LIMIT, ...labels.map((label, index) => ({ key: `lv-${index}`, label, min: index + 1, max: index + 1 }))], format: (value) => labels[value - 1] ?? `难度 ${value}` }; }
-const SPEC_LEETCODE = levelSpec(['简单', '中等', '困难']), SPEC_LUOGU = levelSpec(['入门', '普及−', '普及/提高−', '普及+/提高', '提高+/省选−', '省选/NOI−', 'NOI/NOI+']), SPEC_NOWCODER = levelSpec(['简单', '中等', '较难', '困难']), SPEC_GENERIC = levelSpec(['入门', '简单', '中等', '较难', '困难']);
+const SPEC_LUOGU = levelSpec(['入门', '普及−', '普及/提高−', '普及+/提高', '提高+/省选−', '省选/NOI−', 'NOI/NOI+']);
+const SPEC_GENERIC: DiffSpec = { unit: '难度', options: [NO_LIMIT, ...difficultyBands.map(band => ({ key: band, label: band, band }))], format: String };
 const SPEC_CODEFORCES: DiffSpec = { unit: '评分', format: (value) => `${value} 分`, options: [NO_LIMIT, { key: 'cf-1', label: '≤ 1200', min: 800, max: 1200 }, { key: 'cf-2', label: '1300–1600', min: 1300, max: 1600 }, { key: 'cf-3', label: '1700–2000', min: 1700, max: 2000 }, { key: 'cf-4', label: '2100–2400', min: 2100, max: 2400 }, { key: 'cf-5', label: '≥ 2500', min: 2500 }] };
+const SPEC_ATCODER: DiffSpec = {
+  unit: '难度',
+  format: (value) => `${value}`,
+  options: [
+    NO_LIMIT,
+    { key: 'ac-1', label: '0–399（灰）', min: 0, max: 399 },
+    { key: 'ac-2', label: '400–799（棕）', min: 400, max: 799 },
+    { key: 'ac-3', label: '800–1199（绿）', min: 800, max: 1199 },
+    { key: 'ac-4', label: '1200–1599（青）', min: 1200, max: 1599 },
+    { key: 'ac-5', label: '1600–1999（蓝）', min: 1600, max: 1999 },
+    { key: 'ac-6', label: '2000–2399（黄）', min: 2000, max: 2399 },
+    { key: 'ac-7', label: '2400–2799（橙）', min: 2400, max: 2799 },
+    { key: 'ac-8', label: '≥ 2800（红）', min: 2800 },
+  ],
+};
 function diffSpec(platform?: Platform | ''): DiffSpec {
   const key = String(platform ?? '').toLowerCase();
-  return key.includes('leetcode') || key === 'lc' ? SPEC_LEETCODE : key.includes('codeforces') || key === 'cf' ? SPEC_CODEFORCES : key.includes('luogu') || key === 'lg' ? SPEC_LUOGU : key.includes('nowcoder') || key === 'nc' ? SPEC_NOWCODER : SPEC_GENERIC;
+  if (key.includes('codeforces') || key === 'cf') return SPEC_CODEFORCES;
+  if (key.includes('atcoder') || key === 'ac') return SPEC_ATCODER;
+  if (key.includes('luogu') || key === 'lg') return SPEC_LUOGU;
+  return SPEC_GENERIC;
 }
 function difficultyText(platform: Platform | undefined, value: number | null | undefined): string | null { return value == null ? null : diffSpec(platform).format(value); }
 function platformLabel(platform?: Platform | '' | null): string { return platform ? platformName[platform] ?? String(platform) : '不限平台'; }
-function modeText(mode: TrainingSet['mode']): string { return mode === 'model' ? '模型推荐' : mode === 'manual' ? '自选组卷' : '本地规则'; }
+function modeText(mode: TrainingSet['mode']): string { return mode === 'model' ? 'AI 选题' : mode === 'manual' ? '自选组卷' : '本地规则'; }
 function statusInfo(status: TrainingSet['status']): { text: string; tone: string } { return status === 'finished' ? { text: '已完成', tone: 'green' } : status === 'skipped' ? { text: '已跳过', tone: 'orange' } : { text: '进行中', tone: 'blue' }; }
 function feedbackText(feedback: 'hard' | 'ok' | 'easy'): string { return feedback === 'hard' ? '困难' : feedback === 'easy' ? '简单' : '一般'; }
 const TIME_FMT = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-function formatTime(value: number): string { return Number.isFinite(value) ? TIME_FMT.format(new Date(value)) : '—'; }
-function splitIds(raw: string | undefined): string[] { return Array.from(new Set((raw ?? '').split(',').map((item) => item.trim()).filter(Boolean))).slice(0, 10); }
+function formatTime(value: number): string { return Number.isFinite(value) ? TIME_FMT.format(fromUnixSeconds(value)) : '—'; }
 function initialTab(params: Query): Tab { return params.tab === 'reviews' ? 'reviews' : params.id ? 'history' : 'select'; }
 function errorText(error: unknown, fallback: string): string { return error instanceof Error && error.message ? error.message : typeof error === 'string' && error ? error : fallback; }
 function readModelConfigured(raw: unknown): boolean { const model = typeof raw === 'object' && raw !== null ? (raw as { model?: unknown }).model : null; return typeof model === 'object' && model !== null && (model as { configured?: unknown }).configured === true; }
@@ -75,15 +94,15 @@ function ItemCard({ item, index, hidden, opening, reviewBusy, onOpen, onReview, 
 
 function Board(props: { set: TrainingSet; embedded?: boolean; busy?: boolean; swapLabel?: string; openingId?: string | null; reviewBusyId?: string | null; onSwap?: () => void; onReveal?: () => void; onFinish?: () => void; onSkip?: () => void; onOpen: (set: TrainingSet, item: TrainingItem) => void; onReview: ItemHandler; onCoach: ItemHandler }) {
   const { set, embedded = false, busy = false, openingId = null, reviewBusyId = null } = props;
-  const hidden = set.blind && set.status === 'active' && !set.revealedAt;
-  const status = hidden ? { text: '盲练中', tone: 'orange' } : statusInfo(set.status);
+  const hidden = set.blind && !set.revealedAt;
+  const status = hidden && set.status === 'active' ? { text: '盲练中', tone: 'orange' } : statusInfo(set.status);
   return <section className={embedded ? 'trn-board trn-embedded' : 'card trn-panel trn-board'}>
     <header className="between trn-board-head">
-      <div className="row trn-board-title"><h2>训练单 #{set.id}</h2><span className={`badge ${status.tone}`}>{status.text}</span>{set.blind && !hidden && <span className="badge orange">已揭晓</span>}<span className="badge">{modeText(set.mode)}</span></div>
+      <div className="row trn-board-title"><h2>训练单 #{set.displayNo ?? set.id}</h2><span className={`badge ${status.tone}`}>{status.text}</span>{set.blind && !hidden && <span className="badge orange">已揭晓</span>}<span className="badge">{modeText(set.mode)}</span></div>
       {props.onSwap && <button className="btn ghost small" type="button" onClick={props.onSwap} disabled={busy}><RefreshCw size={14} className={busy ? 'trn-spin' : ''} />{props.swapLabel ?? '换一组'}</button>}
     </header>
     <div className="trn-board-meta muted"><span><Clock size={13} />{set.minutes} 分钟</span><span>{set.items.length} 题</span><span>{formatTime(set.createdAt)}</span></div>
-    {hidden && <div className="trn-blind-note"><Lock size={14} /><span>盲练进行中，揭晓前不显示题名、标签和推荐理由。</span></div>}
+    {hidden && <div className="trn-blind-note"><Lock size={14} /><span>揭晓前隐藏题名、标签和推荐理由。</span></div>}
     {!hidden && set.notice && <p className="trn-notice"><Info size={14} /><span>{set.notice}</span></p>}
     {set.items.length === 0 ? <div className="empty-state trn-empty"><p>没有找到符合条件的题目，请调整条件后再试。</p></div> : <div className="trn-items">{set.items.map((item, index) => <ItemCard key={item.id} item={item} index={index} hidden={hidden} opening={openingId === item.id} reviewBusy={reviewBusyId !== null} onOpen={(target) => props.onOpen(set, target)} onReview={props.onReview} onCoach={props.onCoach} />)}</div>}
     {!embedded && set.status === 'active' && <footer className="between trn-board-foot">
@@ -115,29 +134,26 @@ function ReviewCard({ item, busy, disabled, onFeedback, onRemove, onOpen, onSimi
 
 export default function Page({ params, go }: PageProps) {
   const rev = useRevision('data', 'coach', 'vp', 'app');
-  const initialIds = useMemo(() => splitIds(params.ids), [params.ids]);
   const parsedId = Number(params.id), initialTrainingId = Number.isInteger(parsedId) && parsedId > 0 ? parsedId : null;
   const [tab, setTab] = useState<Tab>(() => initialTab(params));
-  const [modelOk, setModelOk] = useState<boolean | null>(null), [forceLocal, setForceLocal] = useState(false), localTouched = useRef(false);
-  const [buildMode, setBuildMode] = useState<BuildMode>(() => (initialIds.length ? 'pick' : 'recommend')), [blind, setBlind] = useState(() => params.mode !== 'guided');
+  const [modelOk, setModelOk] = useState<boolean | null>(null);
+  const [blind, setBlind] = useState(() => params.mode !== 'guided');
   const [minutes, setMinutes] = useState(30), [count, setCount] = useState(3), [platform, setPlatform] = useState<Platform | ''>('');
   const [algorithm, setAlgorithm] = useState(params.tag ?? ''), [diffKey, setDiffKey] = useState(''), [preference, setPreference] = useState('');
-  const [picked, setPicked] = useState<Picked[]>(() => initialIds.map((id) => ({ id })));
-  const [query, setQuery] = useState(''), [searchResults, setSearchResults] = useState<Problem[]>([]), [searchTotal, setSearchTotal] = useState(0);
-  const [searching, setSearching] = useState(false), [searchError, setSearchError] = useState<string | null>(null);
   const [tags, setTags] = useState<string[]>([]), [tagsLoading, setTagsLoading] = useState(false), [tagsError, setTagsError] = useState<string | null>(null);
   const [result, setResult] = useState<TrainingSet | null>(null), [lastInput, setLastInput] = useState<RecommendInput | null>(null), [swapExcludes, setSwapExcludes] = useState<string[]>([]);
   const [running, setRunning] = useState(false), [formError, setFormError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<SessionAction | null>(null), [openingId, setOpeningId] = useState<string | null>(null), [reviewBusy, setReviewBusy] = useState<string | null>(null);
   const [sessions, setSessions] = useState<TrainingSet[]>([]), [sessionsLoading, setSessionsLoading] = useState(false), [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE), [hasMore, setHasMore] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(initialTrainingId), [detail, setDetail] = useState<TrainingSet | null>(null), [detailLoading, setDetailLoading] = useState(initialTrainingId !== null), [detailError, setDetailError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null), [queue, setQueue] = useState<ReviewQueue | null>(null), [queueLoading, setQueueLoading] = useState(false), [queueError, setQueueError] = useState<string | null>(null);
   const [tick, setTick] = useState(0), resultRef = useRef<HTMLDivElement | null>(null), retry = () => setTick((value) => value + 1);
-  const effectiveLocal = !modelOk || forceLocal, spec = diffSpec(platform), diff = spec.options.find((option) => option.key === diffKey) ?? spec.options[0], pickedIds = new Set(picked.map((item) => item.id));
+  const spec = diffSpec(platform), diff = spec.options.find((option) => option.key === diffKey) ?? spec.options[0];
 
   useEffect(() => {
     let alive = true;
-    api.app.settings().then((raw) => { if (!alive) return; const ok = readModelConfigured(raw); setModelOk(ok); if (!ok && !localTouched.current) setForceLocal(true); }).catch((error: unknown) => { if (!alive) return; setModelOk(false); if (!localTouched.current) setForceLocal(true); toast(`读取模型配置失败，已改用本地规则：${errorText(error, '请稍后重试')}`, 'error'); });
+    api.app.settings().then((raw) => { if (!alive) return; setModelOk(readModelConfigured(raw)); }).catch((error: unknown) => { if (!alive) return; setModelOk(false); toast(`读取模型配置失败：${errorText(error, '请稍后重试')}`, 'error'); });
     return () => { alive = false; };
   }, [rev]);
   useEffect(() => {
@@ -146,25 +162,39 @@ export default function Page({ params, go }: PageProps) {
     return () => { alive = false; };
   }, [platform, rev, tick]);
   useEffect(() => {
-    if (buildMode !== 'pick') return;
-    const keyword = query.trim();
-    if (!keyword) { setSearchResults([]); setSearchTotal(0); setSearchError(null); setSearching(false); return; }
-    let alive = true; setSearching(true); setSearchError(null);
-    const timer = window.setTimeout(() => { api.data.search({ q: keyword, limit: 20 }).then((response) => { if (!alive) return; setSearchResults(response.problems); setSearchTotal(response.total); }).catch((error: unknown) => { if (!alive) return; setSearchResults([]); setSearchTotal(0); setSearchError(errorText(error, '搜索失败，请稍后重试')); }).finally(() => { if (alive) setSearching(false); }); }, 320);
-    return () => { alive = false; window.clearTimeout(timer); };
-  }, [query, buildMode, rev, tick]);
-  useEffect(() => {
     if (selectedId === null) { setDetail(null); setDetailError(null); setDetailLoading(false); return; }
     let alive = true; setDetailLoading(true); setDetailError(null);
-    api.coach.sessions({ id: selectedId }).then((rows) => { if (!alive) return; const next = rows[0] ?? null; setDetail(next); setDetailLoading(false); if (next) setSessions((prev) => prev.some((item) => item.id === next.id) ? prev.map((item) => item.id === next.id ? next : item) : [next, ...prev]); }).catch((error: unknown) => { if (!alive) return; setDetailError(errorText(error, '读取训练详情失败')); setDetailLoading(false); });
+    api.coach.sessions({ id: selectedId }).then((rows) => {
+      if (!alive) return;
+      setDetail(rows[0] ?? null);
+      setDetailLoading(false);
+    }).catch((error: unknown) => { if (!alive) return; setDetailError(errorText(error, '读取训练详情失败')); setDetailLoading(false); });
     return () => { alive = false; };
   }, [selectedId, rev, tick]);
   useEffect(() => {
     if (tab !== 'history') return;
     let alive = true; setSessionsLoading(true); setSessionsError(null);
-    api.coach.sessions({ limit: 50 }).then((list) => { if (!alive) return; setSessions((prev) => { const keep = prev.filter((item) => item.id === selectedId && !list.some((row) => row.id === item.id)); return [...keep, ...list]; }); setSessionsLoading(false); }).catch((error: unknown) => { if (!alive) return; setSessionsError(errorText(error, '加载训练记录失败')); setSessionsLoading(false); });
+    // Refresh the loaded range together after deletions, which change display numbers.
+    async function loadHistory() {
+      const rows: TrainingSet[] = [];
+      while (rows.length <= historyLimit) {
+        const limit = Math.min(200, historyLimit + 1 - rows.length);
+        const batch = await api.coach.sessions({ limit, offset: rows.length });
+        if (!alive) return;
+        rows.push(...batch);
+        if (batch.length < limit) break;
+      }
+      setHasMore(rows.length > historyLimit);
+      setSessions(rows.slice(0, historyLimit));
+    }
+    loadHistory().catch((error: unknown) => {
+      if (alive) setSessionsError(errorText(error, '加载训练记录失败'));
+    }).finally(() => { if (alive) setSessionsLoading(false); });
     return () => { alive = false; };
-  }, [tab, rev, tick]);
+  }, [tab, rev, tick, historyLimit]);
+  // A chat can deep-link past the loaded range. Never count that extra row in the offset.
+  const history = detail && detail.id === selectedId && !sessions.some(row => row.id === detail.id)
+    ? [detail, ...sessions] : sessions;
   useEffect(() => {
     if (tab !== 'reviews') return;
     let alive = true; setQueueLoading(true); setQueueError(null);
@@ -173,6 +203,11 @@ export default function Page({ params, go }: PageProps) {
   }, [tab, rev, tick]);
   useEffect(() => { setDiffKey(''); }, [platform]);
   useEffect(() => { if (result) resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, [result?.id]);
+  useEffect(() => {
+    if (!result) return;
+    const updated = sessions.find((item) => item.id === result.id);
+    if (updated && updated.displayNo !== result.displayNo) setResult((prev) => prev && prev.id === updated.id ? { ...prev, displayNo: updated.displayNo } : prev);
+  }, [sessions, result?.id, result?.displayNo]);
 
   function patchSessions(next: TrainingSet | null, removedId?: number) {
     setSessions((prev) => removedId !== undefined ? prev.filter((item) => item.id !== removedId) : !next ? prev : prev.some((item) => item.id === next.id) ? prev.map((item) => item.id === next.id ? next : item) : [next, ...prev]);
@@ -191,27 +226,22 @@ export default function Page({ params, go }: PageProps) {
     try {
       const raw = await api.coach.updateSession({ id: setId, action });
       if (!raw) { toast('训练记录不存在或已被删除', 'error'); retry(); return; }
-      const next = action === 'reveal' && raw.status === 'active' && !raw.revealedAt ? { ...raw, revealedAt: Date.now() } : raw;
-      patchSessions(next); toast(success, action === 'skip' ? 'info' : 'success');
+      patchSessions(raw); toast(success, action === 'skip' ? 'info' : 'success');
     } catch (error) { toast(`操作失败：${errorText(error, '请稍后重试')}`, 'error'); } finally { setActionBusy(null); }
   }
   async function deleteSession(id: number) {
     setActionBusy('delete');
-    try { await api.coach.updateSession({ id, action: 'delete' }); patchSessions(null, id); setSelectedId((prev) => prev === id ? null : prev); setConfirmDeleteId(null); toast('已删除训练记录', 'success'); } catch (error) { toast(`删除失败：${errorText(error, '请稍后重试')}`, 'error'); } finally { setActionBusy(null); }
+    try { await api.coach.updateSession({ id, action: 'delete' }); patchSessions(null, id); setSelectedId((prev) => prev === id ? null : prev); setConfirmDeleteId(null); retry(); toast('已删除训练记录', 'success'); } catch (error) { toast(`删除失败：${errorText(error, '请稍后重试')}`, 'error'); } finally { setActionBusy(null); }
   }
   async function runRecommend() {
-    if (running) return;
-    if (buildMode === 'pick' && picked.length === 0) { toast('请先选择至少一道题目', 'info'); return; }
+    if (running || modelOk !== true) return;
     setFormError(null); setRunning(true);
     try {
-      let input: RecommendInput;
-      if (buildMode === 'pick') input = { blind, minutes, count: picked.length, problemIds: picked.map((item) => item.id), forceLocal: true };
-      else {
-        input = { blind, minutes, count, forceLocal: effectiveLocal };
-        if (platform) input.platform = platform; if (algorithm) input.tag = algorithm;
-        if (diff.min !== undefined) input.min = diff.min; if (diff.max !== undefined) input.max = diff.max;
-        const pref = preference.trim(); if (pref) input.preference = pref;
-      }
+      const input: RecommendInput = { blind, minutes, count };
+      if (platform) input.platform = platform; if (algorithm) input.tag = algorithm;
+      if (diff.band) input.band = diff.band;
+      if (diff.min !== undefined) input.min = diff.min; if (diff.max !== undefined) input.max = diff.max;
+      const pref = preference.trim(); if (pref) input.preference = pref;
       const next = await api.coach.recommend(input);
       setResult(next); setLastInput(input); setSwapExcludes([]); patchSessions(next);
       toast(next.items.length ? `已生成 ${next.items.length} 道题的训练` : '未找到符合条件的题目，请调整条件', next.items.length ? 'success' : 'info');
@@ -230,75 +260,61 @@ export default function Page({ params, go }: PageProps) {
     if (reviewBusy) return; setReviewBusy(id);
     try { const next = await api.coach.schedule({ id, action }); setQueue(next); toast(success, action === 'remove' ? 'info' : 'success'); } catch (error) { toast(`更新复习计划失败：${errorText(error, '请稍后重试')}`, 'error'); } finally { setReviewBusy(null); }
   }
-  function addPick(problem: Problem) {
-    const existing = picked.find((item) => item.id === problem.id), data: Picked = { id: problem.id, title: problem.title, platform: problem.platform, difficulty: problem.difficulty, tags: problem.tags };
-    if (existing) { if (!existing.title) setPicked((prev) => prev.map((item) => item.id === problem.id ? data : item)); return; }
-    if (picked.length >= 10) { toast('最多选择 10 道题', 'info'); return; }
-    setPicked((prev) => [...prev, data]);
-  }
 
-  const runLabel = buildMode === 'recommend' ? '生成个性训练' : buildMode === 'criteria' ? '按条件组题' : '生成自选训练';
   const feedback = (id: string, action: 'hard' | 'ok' | 'easy') => { void updateSchedule(id, action, `已记录反馈：${feedbackText(action)}`); };
   const openProblem = (problem: Problem) => { void openExternal(problem.url); }, practiceSimilar = (problem: Problem) => { const tag = problem.tags[0]; if (tag) go('train', { tag }); };
   const addReview = (item: TrainingItem) => { void updateSchedule(item.id, 'add', '已加入复习计划'); }, openCoach = (item: TrainingItem) => go('coach', { id: item.id }), openSetItem = (set: TrainingSet, item: TrainingItem) => { void handleOpen(set, item); };
-  const minutesField = <label className="field"><span>时长</span><select value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>{MINUTES.map((value) => <option key={value} value={value}>{value} 分钟</option>)}</select></label>;
-  const runBar = (note: string) => <div className="trn-run-row"><span className="muted trn-run-note">{note}</span><button className="btn primary trn-run" type="button" onClick={() => { void runRecommend(); }} disabled={running}>{running ? <><span className="spinner" />组题中…</> : <><Play size={15} />{runLabel}</>}</button></div>;
+  const runBar = (note: string) => <div className="trn-run-row"><span className="muted trn-run-note">{note}</span><button className="btn primary trn-run" type="button" onClick={() => { void runRecommend(); }} disabled={running || modelOk !== true}>{running ? <><span className="spinner" />组题中…</> : <><Play size={15} />生成个性训练</>}</button></div>;
 
   return (
     <div className="trn-page">
       <div className="page-head">
         <div><h1>智能训练</h1><p className="muted trn-sub">按目标组题，专注完成，再按节奏复习。</p></div>
-        <span className={`badge trn-badge ${modelOk ? 'green' : modelOk === false ? 'orange' : ''}`}>{modelOk ? <Sparkles size={13} /> : <Cpu size={13} />}{modelOk ? '模型已配置' : modelOk === false ? '本地规则' : '检查模型配置'}</span>
+        <span className={`badge trn-badge ${modelOk ? 'green' : modelOk === false ? 'orange' : ''}`}>{modelOk ? <Sparkles size={13} /> : <Cpu size={13} />}{modelOk ? '模型已配置' : modelOk === false ? '未配置模型' : '检查模型配置'}</span>
       </div>
       <div className="segmented trn-tabs" role="tablist" aria-label="训练视图">{TABS.map(({ id, label, icon: Icon }) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}><Icon size={15} />{label}</button>)}</div>
 
       {tab === 'select' && (
         <div className="trn-stack">
-          <section className="card trn-panel">
-            <div className="trn-mode-row">
-              <div className="trn-choice"><span className="trn-choice-label">训练方式</span><div className="segmented trn-seg">
-                <button type="button" className={blind ? 'active' : ''} onClick={() => setBlind(true)} title="揭晓前隐藏题名、标签与理由"><EyeOff size={14} />盲练</button>
-                <button type="button" className={!blind ? 'active' : ''} onClick={() => setBlind(false)} title="直接显示题目与推荐理由"><Eye size={14} />明示目标</button>
-              </div></div>
-              <div className="trn-choice"><span className="trn-choice-label">组题方式</span><div className="segmented trn-seg">
-                <button type="button" className={buildMode === 'recommend' ? 'active' : ''} onClick={() => setBuildMode('recommend')}><Sparkles size={14} />个性推荐</button>
-                <button type="button" className={buildMode === 'criteria' ? 'active' : ''} onClick={() => setBuildMode('criteria')}><SlidersHorizontal size={14} />指定条件</button>
-                <button type="button" className={buildMode === 'pick' ? 'active' : ''} onClick={() => setBuildMode('pick')}><ListChecks size={14} />自选组卷</button>
-              </div></div>
-            </div>
-            {buildMode === 'pick' ? (
-              <div className="trn-pick">
-                <div className="trn-grid trn-grid-pick">
-                  {minutesField}
-                  <div className="field"><span>题数</span><div className="trn-readonly">{picked.length} / 10 题</div></div>
-                  <div className="field trn-span-2"><span>搜索题目</span><div className="trn-search"><Search size={16} className="trn-search-icon" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="输入题名、题号或关键词" aria-label="搜索题目" />{query && <button type="button" className="trn-search-clear" onClick={() => setQuery('')} aria-label="清空搜索"><X size={14} /></button>}</div></div>
+          {modelOk === false ? (
+            <section className="card trn-panel trn-model-guide">
+              <div className="trn-model-guide-head">
+                <span className="trn-model-guide-icon"><Sparkles size={18} /></span>
+                <div>
+                  <h2>个性化选题需要配置模型</h2>
+                  <p className="muted trn-sub">请在「模型服务」中配置兼容 Chat Completions 的服务。仅开启本地 MCP 不能启用应用内选题。</p>
                 </div>
-                {picked.length > 0 && <div className="trn-picked">{picked.map((item) => <span className="trn-chip" key={item.id} title={item.title ?? `题号 ${item.id}`}><span>{item.title ?? `题号 ${item.id}`}</span><button type="button" onClick={() => setPicked((prev) => prev.filter((entry) => entry.id !== item.id))} aria-label={`移除 ${item.title ?? item.id}`}><X size={13} /></button></span>)}</div>}
-                {!query.trim() ? <p className="trn-hint muted">输入关键词搜索题库，点击“加入”即可组卷。</p> : searching ? <div className="trn-search-state"><span className="spinner" />正在搜索…</div> : searchError ? <div className="trn-search-state trn-error-text"><AlertCircle size={15} /><span>{searchError}</span><button type="button" className="trn-link" onClick={retry}>重试</button></div> : searchResults.length === 0 ? <div className="trn-search-state"><span className="muted">未找到相关题目，试试更短的关键词。</span></div> : <div className="trn-results">
-                  <div className="between trn-results-head"><span className="subtle">共 {searchTotal} 道，显示前 {searchResults.length} 道</span></div>
-                  <div className="trn-result-list">{searchResults.map((problem) => { const chosen = pickedIds.has(problem.id); return <div className="trn-result" key={problem.id}><div className="trn-result-main"><button type="button" className="trn-title" onClick={() => openProblem(problem)} title={problem.title}><span className="ellipsis">{problem.title || `题号 ${problem.id}`}</span></button><ProblemMeta problem={problem} /></div><button type="button" className={`btn small${chosen ? '' : ' primary'}`} disabled={chosen} onClick={() => addPick(problem)}>{chosen ? <><Check size={13} />已选</> : <><Plus size={13} />加入</>}</button></div>; })}</div>
-                </div>}
-                {runBar(picked.length ? `已选 ${picked.length} 题 · 最多 10 题` : '搜索并选择 1–10 道题')}
               </div>
-            ) : (
-              <>
-                <div className="trn-grid">
-                  {minutesField}
-                  <label className="field"><span>题数</span><select value={count} onChange={(event) => setCount(Number(event.target.value))}>{Array.from({ length: 10 }, (_, index) => index + 1).map((value) => <option key={value} value={value}>{value} 题</option>)}</select></label>
-                  <label className="field"><span>平台</span><select value={platform} onChange={(event) => setPlatform(event.target.value as Platform | '')}><option value="">不限平台</option>{PLATFORMS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-                  <label className="field"><span className="between"><span>算法</span>{tagsError && <button type="button" className="trn-link" onClick={retry}>重试</button>}</span>
-                    <select value={algorithm} onChange={(event) => setAlgorithm(event.target.value)} disabled={tagsLoading}><option value="">{tagsLoading ? '加载中…' : tagsError ? '加载失败，重试后选择' : '不限算法'}</option>{!tagsLoading && !tagsError && tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}{algorithm && !tags.includes(algorithm) && <option value={algorithm}>{algorithm}</option>}</select>
-                  </label>
-                  <label className="field"><span>难度 <span className="subtle">· {platform ? platformLabel(platform) : '通用'}</span></span><select value={diffKey} onChange={(event) => setDiffKey(event.target.value)}>{spec.options.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
-                  <label className="field"><span>偏好 <span className="subtle">可选</span></span><input value={preference} maxLength={80} onChange={(event) => setPreference(event.target.value)} placeholder="例如：想多练图论，少做模拟" /></label>
-                  <label className="trn-check"><input type="checkbox" checked={effectiveLocal} disabled={!modelOk} onChange={(event) => { localTouched.current = true; setForceLocal(event.target.checked); }} /><span className="trn-check-text"><strong>仅本地规则</strong><span className="subtle">{modelOk === null ? '正在检查模型配置，暂用本地规则' : modelOk ? '不调用模型，按条件与规则组题' : '未配置模型，将使用本地规则组题'}</span></span></label>
-                </div>
-                {runBar(blind ? '盲练：揭晓前隐藏题名、标签与理由' : '明示目标：直接显示题目与推荐理由')}
-              </>
-            )}
-          </section>
+              <div className="trn-model-guide-actions">
+                <span className="subtle">你仍可在「最近训练」继续已有训练，或在「复习计划」处理待复习题目。</span>
+                <button className="btn primary" type="button" onClick={() => go('settings', { section: 'model' })}><ArrowRight size={15} />前往模型服务</button>
+              </div>
+            </section>
+          ) : (
+            <section className="card trn-panel">
+              <div className="trn-mode-row">
+                <div className="trn-choice"><span className="trn-choice-label">个性化选题</span><div className="segmented trn-seg">
+                  <button type="button" className={blind ? 'active' : ''} onClick={() => setBlind(true)} title="揭晓前隐藏题名、标签与理由"><EyeOff size={14} />盲练</button>
+                  <button type="button" className={!blind ? 'active' : ''} onClick={() => setBlind(false)} title="直接显示题目与推荐理由"><Eye size={14} />明示目标</button>
+                </div></div>
+                <span className="subtle">可选条件留空时，AI 将结合你的训练画像自由选题。</span>
+              </div>
+              <div className="trn-grid">
+                <label className="field"><span>时长</span><select value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>{MINUTES.map((value) => <option key={value} value={value}>{value} 分钟</option>)}</select></label>
+                <label className="field"><span>题数</span><select value={count} onChange={(event) => setCount(Number(event.target.value))}>{Array.from({ length: 10 }, (_, index) => index + 1).map((value) => <option key={value} value={value}>{value} 题</option>)}</select></label>
+                <label className="field"><span>平台</span><select value={platform} onChange={(event) => setPlatform(event.target.value as Platform | '')}><option value="">不限平台</option>{PLATFORMS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+                <label className="field"><span className="between"><span>算法</span>{tagsError && <button type="button" className="trn-link" onClick={retry}>重试</button>}</span>
+                  <select value={algorithm} onChange={(event) => setAlgorithm(event.target.value)} disabled={tagsLoading}><option value="">{tagsLoading ? '加载中…' : tagsError ? '加载失败，重试后选择' : '不限算法'}</option>{!tagsLoading && !tagsError && tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}{algorithm && !tags.includes(algorithm) && <option value={algorithm}>{algorithm}</option>}</select>
+                </label>
+                <label className="field"><span>难度 <span className="subtle">· {platform ? platformLabel(platform) : '通用'}</span></span><select value={diffKey} onChange={(event) => setDiffKey(event.target.value)}>{spec.options.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
+                <label className="field"><span>偏好 <span className="subtle">可选</span></span><input value={preference} maxLength={80} onChange={(event) => setPreference(event.target.value)} placeholder="例如：想多练图论，少做模拟" /></label>
+              </div>
+              {diff.band && <div className="subtle">{bandDescription(diff.band)}</div>}
+              {runBar(modelOk === null ? '正在检查模型配置…' : blind ? '盲练：揭晓前隐藏题名、标签与理由' : '明示目标：直接显示题目与推荐理由')}
+            </section>
+          )}
           {formError && <div className="trn-inline-error"><AlertCircle size={16} /><span>{formError}</span><button type="button" className="trn-link" onClick={() => { void runRecommend(); }}>重试</button></div>}
-          <div ref={resultRef}>{result ? <Board set={result} busy={running || actionBusy !== null} swapLabel={result.items.length === 1 ? '换一道' : '换一组'} openingId={openingId} reviewBusyId={reviewBusy} onSwap={result.mode === 'manual' || !lastInput ? undefined : () => { void swapSet(); }} onReveal={() => { void sessionAction('reveal', result.id, '已揭晓题目'); }} onFinish={() => { void sessionAction('finish', result.id, '训练已结束'); }} onSkip={() => { void sessionAction('skip', result.id, '已跳过本次训练'); }} onOpen={openSetItem} onReview={addReview} onCoach={openCoach} /> : !running && <div className="empty-state card trn-empty"><BookOpen size={26} /><p>还没有训练单，调整条件后开始组题。</p><button className="btn small" type="button" onClick={() => go('library')}>浏览题库</button></div>}</div>
+          <div ref={resultRef}>{result ? <Board set={result} busy={running || actionBusy !== null} swapLabel={result.items.length === 1 ? '换一道' : '换一组'} openingId={openingId} reviewBusyId={reviewBusy} onSwap={result.mode === 'manual' || !lastInput ? undefined : () => { void swapSet(); }} onReveal={() => { void sessionAction('reveal', result.id, '已揭晓题目'); }} onFinish={() => { void sessionAction('finish', result.id, '训练已结束'); }} onSkip={() => { void sessionAction('skip', result.id, '已跳过本次训练'); }} onOpen={openSetItem} onReview={addReview} onCoach={openCoach} /> : !running && modelOk !== false && <div className="empty-state card trn-empty"><BookOpen size={26} /><p>还没有训练单，调整条件后开始组题。</p><button className="btn small" type="button" onClick={() => go('library')}>浏览题库</button></div>}</div>
         </div>
       )}
 
@@ -306,14 +322,15 @@ export default function Page({ params, go }: PageProps) {
         <div className="trn-stack">
           <div className="between trn-section-head"><div><h2>最近训练</h2><p className="muted trn-sub">继续未完成的训练，或回看历史记录。</p></div><button className="btn ghost small" type="button" disabled={sessionsLoading} onClick={retry}><RefreshCw size={14} className={sessionsLoading ? 'trn-spin' : ''} />刷新</button></div>
           {sessionsError && <div className="trn-inline-error"><AlertCircle size={16} /><span>{sessionsError}</span><button type="button" className="trn-link" onClick={retry}>重试</button></div>}
-          {sessionsLoading && sessions.length === 0 ? <div className="trn-loading"><span className="spinner" />正在加载训练记录…</div> : sessions.length === 0 && !sessionsError ? <div className="empty-state card trn-empty"><BookOpen size={26} /><p>还没有训练记录，先完成一套训练吧。</p><button className="btn primary small" type="button" onClick={() => setTab('select')}><Play size={14} />去选题训练</button></div> : <div className="trn-session-list">{sessions.map((session) => {
+          {sessionsLoading && history.length === 0 ? <div className="trn-loading"><span className="spinner" />正在加载训练记录…</div> : history.length === 0 && !sessionsError ? <div className="empty-state card trn-empty"><BookOpen size={26} /><p>还没有训练记录，先完成一套训练吧。</p><button className="btn primary small" type="button" onClick={() => setTab('select')}><Play size={14} />去选题训练</button></div> : <div className="trn-session-list">{history.map((session) => {
             const open = selectedId === session.id, status = statusInfo(session.status);
             return <section className={`trn-session${open ? ' open' : ''}`} key={session.id}>
               <div className="trn-session-head">
                 <button type="button" className="trn-session-toggle" aria-expanded={open} onClick={() => { if (open) setSelectedId(null); else { setDetail(session); setSelectedId(session.id); } }}>
-                  <span className="trn-session-main"><span className="trn-session-title">训练单 #{session.id}</span><span className="trn-session-meta"><span className="badge">{session.blind ? '盲练' : '明示目标'}</span><span className="badge">{modeText(session.mode)}</span><span className={`badge ${status.tone}`}>{status.text}</span><span className="subtle">{session.items.length} 题 · {session.minutes} 分钟 · {formatTime(session.createdAt)}</span></span></span>{open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  <span className="trn-session-main"><span className="trn-session-title">训练单 #{session.displayNo ?? session.id}</span><span className="trn-session-meta"><span className="badge">{session.blind ? '盲练' : '明示目标'}</span><span className="badge">{modeText(session.mode)}</span><span className={`badge ${status.tone}`}>{status.text}</span><span className="subtle">{session.items.length} 题 · {session.minutes} 分钟 · {formatTime(session.createdAt)}</span></span></span>{open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                 </button>
                 <div className="trn-session-actions">
+                  {session.status !== 'active' && session.blind && !session.revealedAt && <button className="btn small" type="button" disabled={actionBusy !== null} onClick={() => { void sessionAction('reveal', session.id, '已揭晓题目'); }}><Eye size={13} />揭晓题目</button>}
                   {session.status === 'active' && <button className="btn small" type="button" disabled={actionBusy !== null} onClick={() => { setResult(session); setLastInput(null); setSwapExcludes([]); setTab('select'); }}><Play size={13} />继续训练</button>}
                   {session.status === 'active' && <button className="btn ghost small" type="button" disabled={actionBusy !== null} onClick={() => { void sessionAction('skip', session.id, '已跳过本次训练'); }}><SkipForward size={13} />跳过</button>}
                   {confirmDeleteId === session.id ? <><button className="btn danger small" type="button" disabled={actionBusy !== null} onClick={() => { void deleteSession(session.id); }}><Trash2 size={13} />确认删除</button><button className="btn ghost small" type="button" onClick={() => setConfirmDeleteId(null)}>取消</button></> : <button className="btn ghost small" type="button" disabled={actionBusy !== null} onClick={() => setConfirmDeleteId(session.id)}><Trash2 size={13} />删除</button>}
@@ -322,6 +339,7 @@ export default function Page({ params, go }: PageProps) {
               {open && (detailLoading && !detail ? <div className="trn-loading"><span className="spinner" />加载训练详情…</div> : detailError ? <div className="trn-inline-error"><AlertCircle size={16} /><span>{detailError}</span><button type="button" className="trn-link" onClick={retry}>重试</button></div> : detail && detail.id === session.id ? <Board set={detail} embedded openingId={openingId} reviewBusyId={reviewBusy} onOpen={openSetItem} onReview={addReview} onCoach={openCoach} /> : <div className="trn-loading"><span className="muted">暂无训练详情</span></div>)}
             </section>;
           })}</div>}
+          {hasMore && <button type="button" className="btn ghost" disabled={sessionsLoading} onClick={() => setHistoryLimit(current => current + HISTORY_PAGE)}>{sessionsLoading ? '加载中…' : '加载更多训练单'}</button>}
         </div>
       )}
 

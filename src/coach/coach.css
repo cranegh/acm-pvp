@@ -7,7 +7,9 @@
 .dlg-thread{align-items:center;padding:6px}
 .dlg-thread:hover,.dlg-thread.active,.dlg-result:hover,.dlg-session-item{background:var(--accent-soft)}
 .dlg-thread-main,.dlg-result{background:none;color:inherit;border:none;display:grid;gap:4px;text-align:left;flex:1;min-width:0;overflow-wrap:anywhere;padding:6px}
-.dlg-thread-main span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dlg-thread-main{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:6px}
+.dlg-thread-main small{display:block;margin-top:3px}
+.dlg-thread-main span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .dlg-thread-main small,.dlg-session-meta,.dlg-message-meta,.dlg-sendbar{font-size:12px}
 .dlg-toolbar,.dlg-composer{padding:14px 18px}
 .dlg-toolbar{border-bottom:1px solid var(--line)}
@@ -28,3 +30,14 @@
 .dlg-error{color:var(--red)}
 .dlg-notice{color:var(--orange)}
 .dlg-files{max-width:220px}
+.dlg-mode-row{flex-wrap:wrap;gap:8px;align-items:center}
+.dlg-preset-chip{gap:4px;padding-right:5px}
+.dlg-preset-clear{min-width:16px;min-height:16px;padding:0;border-radius:4px;color:inherit}
+.dlg-preset-clear:hover{background:color-mix(in srgb,var(--accent) 18%,transparent)}
+.dlg-memory-bar{display:flex;align-items:flex-start;justify-content:flex-start;gap:7px;width:100%;padding:9px 10px;border-radius:9px;border:1px solid var(--line);background:var(--panel-2);color:var(--muted);font-size:12px;line-height:1.45;text-align:left;overflow-wrap:anywhere}
+.dlg-memory-bar:hover{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 28%,var(--line));background:var(--accent-soft)}
+.dlg-memory-bar svg{margin-top:2px}
+.dlg-memory-updated{display:inline-flex;align-items:center;gap:6px;max-width:100%;margin-top:8px;padding:5px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--accent) 26%,var(--line));background:var(--accent-soft);color:var(--accent);font-size:12px;line-height:1.4;text-align:left;cursor:pointer}
+.dlg-memory-updated span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlg-memory-updated:hover{border-color:var(--accent);filter:brightness(.98)}
+.dlg-memory-updated svg{flex:none}

@@ -10,7 +10,7 @@ import {statement} from './statement'
 export function createData(ctx:AppContext):DataApi {
   const store = new Store(ctx)
   if (!ctx.db.prepare("SELECT value FROM data_meta WHERE key='starter-v1'").get()) {
-    store.catalog(starterProblems)
+    store.catalog(starterProblems, 'starter')
     ctx.db.prepare("INSERT INTO data_meta(key,value) VALUES('starter-v1','1')").run()
   }
   const code = new CodeStore(ctx,id=>store.getProblem({id}))

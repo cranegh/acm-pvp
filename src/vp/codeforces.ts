@@ -102,7 +102,11 @@ export function parseCFBoard(input: unknown, ratingChanges: unknown, contestId: 
     const {score,penalty} = cfRowScore(row)
     const cells = finalCells(row,tasks.length)
     if (board.models.length) checks += consistent(board,cells,score,penalty)
-    if (key === me) {board.ownOfficial = true; continue}
+    if (key === me) {
+      board.ownOfficial = true
+      board.officialResult = {score,penalty,tasks:personalCells(cells,board),source:'standings'}
+      continue
+    }
     board.field.push([score,penalty,old.get(key) ?? null])
     old.delete(key)
   }
@@ -122,13 +126,16 @@ export function cfOwnRow(input: unknown, board: Board, account: string, start: n
   if (fits.length > 1) throw new Error('发现多条同场同时间的 VP 成绩，暂不计分。')
   const result = cfRowScore(fits[0])
   assertResult(result)
-  const tasks = finalCells(fits[0],board.tasks.length).map((cell,i) => ({
+  return {...result,tasks:personalCells(finalCells(fits[0],board.tasks.length),board),source:'standings'}
+}
+
+function personalCells(cells: JsonObject[], board: Board): VPTask[] {
+  return cells.map((cell,i) => ({
     canonicalId:board.tasks[i].key, index:board.tasks[i].index,
     accepted: Number(cell.points)>0, score:Number(cell.points),
     wrong:whole(cell.rejectedAttemptCount) ? cell.rejectedAttemptCount : 0,
     elapsedSeconds: whole(cell.bestSubmissionTimeSeconds) ? cell.bestSubmissionTimeSeconds : null,
   }))
-  return {...result,tasks,source:'standings'}
 }
 
 export interface CFAttempt {id:string; index:string; elapsed:number; verdict:string}

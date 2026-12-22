@@ -20,7 +20,7 @@ export const providers: Record<Provider, {label: string; url: string; model: str
   openai: {label: 'OpenAI', url: 'https://api.openai.com/v1', model: 'gpt-5-mini'},
   custom: {label: '自定义兼容接口', url: '', model: ''}
 }
-export interface ModelConfig {provider: Provider; url: string; model: string}
+export interface ModelConfig {codex?:boolean; provider: Provider; url: string; model: string}
 export type ModelUpdate = ModelConfig & {key?: string}
 export interface Preferences {
   theme: Theme
