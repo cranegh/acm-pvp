@@ -54,7 +54,9 @@ export function mentionsHidden(ids: ReadonlySet<string>, text: string): boolean 
 }
 
 export function visibleMemory(ids: ReadonlySet<string>, memory: CoachMemory): boolean {
-  return !isHidden(ids, memory.sourceProblemId) && !mentionsHidden(ids, [memory.content, ...memory.tags].join(' '))
+  return !isHidden(ids, memory.sourceProblemId)
+    && !memory.sources.some(source => isHidden(ids, source.problemId) || source.relatedIds?.some(id => isHidden(ids, id)))
+    && !mentionsHidden(ids, [memory.content, ...memory.tags].join(' '))
 }
 
 export function visiblePractice(ids: ReadonlySet<string>, note: Practice): boolean {

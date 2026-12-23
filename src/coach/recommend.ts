@@ -15,10 +15,9 @@ import { mentionsHidden } from './blind'
 import type { AppContext } from '../shared/core'
 import type { EvidenceBundle } from './evidence'
 import type { Platform } from '../shared/types'
-import { patterns, mentionedTopics } from './language'
 import { canonicalTag, sameTopic } from './tags'
 
-type TrainingDraft = Omit<TrainingSet, 'id' | 'createdAt' | 'status'>
+export type TrainingDraft = Omit<TrainingSet, 'id' | 'createdAt' | 'status'>
 type Evidence = EvidenceBundle['facts'] extends Map<string, infer E> ? E : never
 type Bucket = 'weakness' | 'stretch' | 'explore' | 'general'
 
@@ -44,12 +43,6 @@ interface MistakeContext {
   evidenceId: string | null
 }
 
-interface MemorySignals {
-  tags: string[]
-  topics: string[]
-  keywords: string[]
-}
-
 interface Candidate {
   problem: Problem
   evidence: Evidence | null
@@ -68,8 +61,6 @@ const clamp = (value: number, low: number, high: number): number =>
 
 const finite = (value: number | null | undefined): value is number =>
   typeof value === 'number' && Number.isFinite(value)
-
-const norm = (text: string): string => text.normalize('NFKC').trim().toLowerCase()
 
 function checkAbort(signal?: AbortSignal): void {
   if (!signal?.aborted) return
@@ -209,62 +200,8 @@ function buildMistakeContexts(
         if (!tags.some((known) => sameTopic(known, tag))) tags.push(tag)
       }
     }
-    const rule = patterns.find((p) => p.name === mistake.name)
-    const directTags = rule && 'topic' in rule ? [rule.topic] :
-      [...new Set(mistake.evidence.flatMap((e) => mentionedTopics(e.quote)))]
-    return { mistake, tags: directTags.length ? directTags : tags, evidenceId }
+    return { mistake, tags, evidenceId }
   })
-}
-
-function buildMemorySignals(memories: CoachMemory[] | undefined, profile: CoachProfile): MemorySignals {
-  const tags = new Set<string>()
-  const topics = new Set<string>()
-  const keywords = new Set<string>()
-  if (memories && memories.length > 0) {
-    for (const memory of memories) {
-      for (const raw of memory.tags) {
-        const tag = raw.trim()
-        if (!tag) continue
-        tags.add(tag)
-        const n = norm(tag)
-        if (n.length >= 2) keywords.add(n)
-      }
-      for (const topic of mentionedTopics(memory.content)) {
-        topics.add(topic)
-      }
-    }
-  } else {
-    for (const note of profile.memories) {
-      for (const mistake of note.mistakes) {
-        const tag = mistake.trim()
-        if (tag) tags.add(tag)
-      }
-      for (const topic of mentionedTopics(`${note.text} ${note.insight}`)) {
-        topics.add(topic)
-      }
-    }
-  }
-  return { tags: [...tags], topics: [...topics], keywords: [...keywords] }
-}
-
-function matchesMemory(problem: Problem, signals: MemorySignals): boolean {
-  if (signals.tags.length === 0 && signals.topics.length === 0 && signals.keywords.length === 0) {
-    return false
-  }
-  for (const tag of signals.tags) {
-    if (matchesTag(problem, tag)) return true
-  }
-  for (const topic of signals.topics) {
-    if (matchesTag(problem, topic)) return true
-  }
-  if (signals.keywords.length > 0) {
-    const titleNorm = norm(problem.title)
-    const tagNorms = problem.tags.map(norm)
-    for (const kw of signals.keywords) {
-      if (titleNorm.includes(kw) || tagNorms.some((t) => t.includes(kw))) return true
-    }
-  }
-  return false
 }
 
 function relatedTopic(profile: CoachProfile, problem: Problem): Topic | null {
@@ -315,13 +252,7 @@ function makeCandidate(
     if (topic.state === 'stable') score -= 8
   }
   if (mistakeContext) {
-    // A reported cause is stronger evidence than unrelated secondary tags.
-    const { name, subsequent } = mistakeContext.mistake
-    const precise = name === '识别单调性' && matchesTag(problem, '二分答案')
-      || name === '二分边界' && matchesTag(problem, '二分查找') && !matchesTag(problem, '二分答案')
-    const direct = patterns.some((p) => p.name === name && 'topic' in p)
-    score += (Math.min(34, 15 + mistakeContext.mistake.count * 5) +
-      (direct ? 30 : 0) + (precise ? 24 : 0)) / (1 + subsequent.length)
+    score += Math.min(34, 15 + mistakeContext.mistake.count * 5) / (1 + mistakeContext.mistake.subsequent.length)
     score -= Math.min(20, mistakeContext.mistake.subsequent.length * 5)
   }
   const desired = (topic && topic.priority > 0 ? -0.25 : 0.25)
@@ -410,7 +341,6 @@ function inStretchBand(candidate: Candidate): boolean {
 function recallBuckets(
   ranked: Candidate[],
   target: number,
-  memorySignals: MemorySignals,
   tagCounts: Map<string, number>,
 ): Candidate[] {
   const weaknessQuota = Math.round(target * 0.5)
@@ -424,11 +354,10 @@ function recallBuckets(
     recalled.push({ ...candidate, bucket })
   }
 
-  // 1. Weakness (~50%): revisit/high-priority topics, mistake patterns, or coach/profile memories.
+  // 1. Weakness (~50%): revisit/high-priority topics, reported mistakes.
   const isWeakness = (candidate: Candidate): boolean =>
     (candidate.topic !== null && (candidate.topic.state === 'revisit' || candidate.topic.priority >= 20))
     || candidate.mistake !== null
-    || matchesMemory(candidate.problem, memorySignals)
 
   let weakCount = 0
   for (const candidate of ranked) {
@@ -508,55 +437,6 @@ function recallBuckets(
   return recalled
 }
 
-function selectRelevantMemories(
-  memories: CoachMemory[] | undefined,
-  profile: CoachProfile,
-  weakTopics: { tag: string }[],
-  requestedTag: string | undefined,
-  preference: string | undefined,
-): { content: string; tags: string[] }[] {
-  if (memories && memories.length > 0) {
-    const weakTags = weakTopics.map((topic) => topic.tag)
-    const prefNorm = preference ? norm(preference) : ''
-    const scored = memories.map((memory) => {
-      const contentNorm = norm(memory.content)
-      const memTags = memory.tags.map((t) => t.trim()).filter(Boolean)
-      let score = 0
-      if (requestedTag) {
-        if (memTags.some((t) => sameTopic(requestedTag, t))
-          || mentionedTopics(memory.content).some((t) => sameTopic(requestedTag, t))
-          || contentNorm.includes(norm(requestedTag))) {
-          score += 4
-        }
-      }
-      for (const weak of weakTags) {
-        if (memTags.some((t) => sameTopic(weak, t))
-          || mentionedTopics(memory.content).some((t) => sameTopic(weak, t))) {
-          score += 2
-        }
-      }
-      if (prefNorm && memTags.some((t) => prefNorm.includes(norm(t)))) {
-        score += 2
-      }
-      return { memory, score }
-    })
-    return scored
-      .sort((a, b) => b.score - a.score || b.memory.updatedAt - a.memory.updatedAt)
-      .slice(0, 8)
-      .map(({ memory }) => ({
-        content: memory.content.slice(0, 120),
-        tags: memory.tags.slice(0, 8),
-      }))
-  }
-  return profile.memories
-    .map((note) => ({
-      content: [note.text, note.insight].filter((part) => part.trim().length > 0).join(' / ').slice(0, 100),
-      tags: note.mistakes.slice(0, 6),
-    }))
-    .filter((entry) => entry.content.length > 0)
-    .slice(0, 5)
-}
-
 function extractJson(text: string): unknown {
   const trimmed = text.trim()
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
@@ -603,13 +483,31 @@ async function selectWithModel(
       advice: mistake.advice.slice(0, 200),
       subsequentIndependent: mistake.subsequent.length,
     }))
-  const coachMemories = selectRelevantMemories(
-    options?.memories,
-    profile,
-    weakTopics,
-    requestedTag,
-    input.preference,
-  )
+  // Keep user-authored practice reflections in the model context even when they
+  // were not labelled as a mistake pattern. The model interprets the raw quote;
+  // no keyword rules assign a category here.
+  const coveredPractices = new Set(profile.mistakes.flatMap((mistake) =>
+    mistake.evidence.map((item) => item.practiceId)))
+  for (const note of profile.memories) {
+    if (mistakePatterns.length >= 5) break
+    if (coveredPractices.has(note.id)) continue
+    const quote = [note.text.trim(), note.insight.trim()].filter(Boolean).join(' / ')
+    if (!quote) continue
+    mistakePatterns.push({
+      name: note.mistakes.find((name) => name.trim().length > 0) ?? '练习复盘',
+      quote: quote.slice(0, 180),
+      count: 1,
+      advice: '',
+      subsequentIndependent: 0,
+    })
+  }
+  const coachMemories = []
+  let free = 6000
+  for (const {content} of options?.memories ?? []) {
+    if (free <= 0) break
+    coachMemories.push({content: content.slice(0, free)})
+    free -= content.length
+  }
   const recentVp = (options?.vpSummary ?? []).slice(0, 5).map((entry) => entry.slice(0, 160))
   const candidates = pool.map((candidate) => ({
     id: candidate.problem.id,
@@ -780,7 +678,7 @@ export async function choose(
   const { count, minutes } = validateInput(input)
   checkAbort(signal)
   const hidden = options?.hidden ?? new Set<string>()
-  const snapshot = data.snapshot({ includeCatalog: true, syncedOnly: !input.sourceId })
+  const snapshot = data.snapshot({ forCoach:true, includeCatalog: true, syncedOnly: !input.sourceId })
   const catalog = snapshot.problems.filter(problem => !hidden.has(problem.canonicalId) || input.sourceId)
   if (input.preference && mentionsHidden(hidden, input.preference)) input = { ...input, preference: undefined }
   const profile = bundle.profile
@@ -822,7 +720,7 @@ export async function choose(
   if (input.sourceId) {
     const ref = parseProblem(input.sourceId)
     if (!ref) throw new Error('请提供有效的原题编号或链接。')
-    const problem = data.getProblem({ id: ref.id }).problem
+    const problem = data.getProblem({forCoach:true, id: ref.id }).problem
     if (!blind && hidden.has(problem.canonicalId)) throw new Error('请先揭晓该题的盲练训练单。')
     if (input.platform && problem.platform !== input.platform) {
       throw new Error('源题不属于指定站别，请放松 platform 条件或更换 sourceId')
@@ -867,9 +765,8 @@ export async function choose(
   }
 
   const target = Math.min(40, Math.max(count, 36))
-  const memorySignals = buildMemorySignals(options?.memories, profile)
   const tagCounts = recentTagCounts(bundle, snapshot.submissions, snapshot.practices, resolve)
-  const pool = recallBuckets(ranked, target, memorySignals, tagCounts)
+  const pool = recallBuckets(ranked, target, tagCounts)
 
   checkAbort(signal)
   const { items } = await selectWithModel(
@@ -884,4 +781,32 @@ export async function choose(
     signal,
   )
   return { minutes, blind, mode: 'model', items }
+}
+
+export interface TrainingSelection {
+  blind: boolean
+  items: { id: string; minutes: number }[]
+}
+
+/** Resolve exact catalog sources afresh both when proposing and when confirming.
+ * Never trust a model-provided URL, title, seen status or canonical identity. */
+export function verifiedDraft(data: DataApi, hidden: ReadonlySet<string>, selection: TrainingSelection): TrainingDraft {
+  if (typeof selection?.blind !== 'boolean' || !Array.isArray(selection.items) ||
+      !selection.items.length || selection.items.length > 10) throw new Error('训练单参数无效。')
+  const snapshot = data.snapshot({ forCoach: true, includeCatalog: true, syncedOnly: true })
+  const sources = new Map(snapshot.problems.map(p => [p.id, p]))
+  const blocked = new Set([...hidden, ...snapshot.submissions.map(s => s.canonicalId), ...snapshot.practices.map(p => p.canonicalId)])
+  let minutes = 0
+  const items = selection.items.map(item => {
+    const problem = sources.get(item?.id)
+    const ref = parseProblem(item?.id)
+    if (!ref || !problem || ref.id !== problem.id || ref.canonicalId !== problem.canonicalId ||
+      problem.seen || blocked.has(problem.canonicalId)) throw new Error('题目未同步、已练过、与其他题重复或尚未揭晓，请重新选题。')
+    if (!Number.isSafeInteger(item.minutes) || item.minutes < 1 || item.minutes > 1440) throw new Error('建议时长无效。')
+    blocked.add(problem.canonicalId)
+    minutes += item.minutes
+    return { id: ref.id, title: problem.title, url: ref.url, platform: ref.platform,
+      tags: problem.tags, difficulty: problem.difficulty, minutes: item.minutes, verified: false }
+  })
+  return { minutes, blind: selection.blind, mode: 'model', items }
 }

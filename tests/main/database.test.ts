@@ -12,15 +12,26 @@ import {asProblem, requireProblem} from '../../src/data/identity'
 
 function legacy(db: DatabaseSync) {
   db.exec(`
-    DROP TABLE IF EXISTS data_catalog;
-    DROP TABLE coach_memories;
+    DROP INDEX IF EXISTS coach_messages_recall_idx;
+    DROP INDEX IF EXISTS coach_messages_reply_idx;
+    DROP TABLE IF EXISTS coach_privacy;
+    DROP TABLE IF EXISTS coach_exclusions;
+    ALTER TABLE coach_messages DROP COLUMN proposal_json;
+    ALTER TABLE coach_messages DROP COLUMN citations_json;
+    ALTER TABLE coach_messages DROP COLUMN reply_to;
+    ALTER TABLE coach_messages DROP COLUMN reuse;
     ALTER TABLE coach_messages DROP COLUMN memory_updates_json;
+    ALTER TABLE data_practices DROP COLUMN coach_allowed;
+    DROP TABLE IF EXISTS data_catalog;
+    DROP TABLE IF EXISTS coach_memories;
+    PRAGMA user_version=1;
   `)
 }
 
 test('旧版备份可恢复到新库，旧消息、序号与自述保留，新增字段和记忆为空', async t=>{
   const old=fixture(t)
-  const {thread}=await old.coach.chat({text:'CF4A 卡在特判',action:'note'})
+  old.data.savePractice({problemId:'CF4A',text:'CF4A 卡在特判'})
+  const {thread}=await old.coach.chat({text:'CF4A 卡在特判'})
   old.db.exec('UPDATE sqlite_sequence SET seq = 42 WHERE name = \'coach_threads\'')
   legacy(old.db)
   const path=join(old.dir,'legacy.sqlite')
@@ -43,6 +54,7 @@ test('升级库与新装库可以互相恢复，保留消息中的记忆更新�
   const up=fixture(t)
   legacy(up.db)
   const upgraded=createCoach(up.ctx,createData(up.ctx),up.vp)
+  up.db.exec('PRAGMA user_version=2')
   const fresh=fixture(t)
   for(const [src,dest] of [[{...up,coach:upgraded},fresh],[fresh,{...up,coach:upgraded}]]) {
     const {thread}=await src.coach.chat({text:'查看笔记'})
@@ -61,7 +73,7 @@ test('升级库与新装库可以互相恢复，保留消息中的记忆更新�
 
 test('无效应用、结构变更、伪造旧版和外键损坏均拒绝，失败后数据、序号和连接保持可用',async t=>{
   const {db,coach,dir}=fixture(t)
-  const {thread}=await coach.chat({text:'CF4A 卡在特判',action:'note'})
+  const {thread}=await coach.chat({text:'CF4A 卡在特判'})
   const path=join(dir,'tamper.sqlite')
   const before=coach.messages({id:thread.id})
   for(const sql of [
@@ -112,8 +124,8 @@ test('卡点与长期记忆独立删除，原对话及已有导出和备份仍�
   const f=fixture(t)
   const {db,dir,coach}=f
   const text='CF4A 卡在特判'
-  const log=await coach.chat({text,action:'note'})
-  const practiceId=log.messages.at(-1)!.practiceId!
+  const practiceId=f.data.savePractice({problemId:'CF4A',text}).id
+  await coach.chat({text})
   const memory=coach.saveMemory({content:'检查边界'})
   const archive=join(dir,'before.sqlite'), original=join(dir,'before.json')
   backupDatabase(db,archive)
@@ -133,5 +145,6 @@ test('卡点与长期记忆独立删除，原对话及已有导出和备份仍�
   assert.equal(readFileSync(original,'utf8'),before)
   restoreDatabase(db,archive)
   assert.equal(f.data.snapshot().practices[0].id,practiceId)
-  assert.equal(coach.memories()[0].id,memory.id)
+  assert.deepEqual(f.data.snapshot({forCoach:true}).practices,[])
+  assert.deepEqual(coach.memories(),[])
 })

@@ -6,7 +6,6 @@ import { platforms } from '../shared/types'
 import type { DataSnapshot, Practice, Problem, Submission } from '../data/api'
 import type { VPHistory } from '../vp/api'
 import type { CoachProfile, Mistake, ReviewFeedback, Topic } from './api'
-import { inferPatterns, mentionedTopics } from './language'
 import { canonicalTag } from './tags'
 
 export const epoch = () => Math.floor(Date.now()/1000)
@@ -137,20 +136,17 @@ function observedMistakes(facts: Map<string, Evidence>, practices: Practice[]) {
   const tagsByMistake = new Map<string,Set<string>>()
   for (const note of practices) {
     const tags = facts.get(note.canonicalId)?.tags ?? []
-    const explicit = note.mistakes.map(name=>({name,advice:'用一道陌生题检验这次总结的方法。',inferred:false}))
-    const inferred = inferPatterns(note.text).map(p=>({name:p.name,advice:p.advice,inferred:true}))
-    for (const pattern of [...explicit,...inferred]) {
-      if (!pattern.name.trim()) continue
-      let group = groups.get(pattern.name)
+    for (const name of note.mistakes) {
+      if (!name.trim()) continue
+      let group = groups.get(name)
       if (!group) {
-        group = {name:pattern.name,count:0,recentAt:note.occurredAt,advice:pattern.advice,evidence:[],subsequent:[]}
-        groups.set(pattern.name,group)
-        tagsByMistake.set(pattern.name,new Set())
+        group = {name,count:0,recentAt:note.occurredAt,advice:'',evidence:[],subsequent:[]}
+        groups.set(name,group)
+        tagsByMistake.set(name,new Set())
       }
       if (group.evidence.some(e=>e.practiceId===note.id)) continue
-      group.evidence.push({id:note.problemId,practiceId:note.id,quote:note.text || note.insight,at:note.occurredAt,inferred:pattern.inferred})
-      const explicitTopics = mentionedTopics(note.text)
-      for (const tag of tags) if (!explicitTopics.length || explicitTopics.includes(tag) || tags.length===1) tagsByMistake.get(pattern.name)!.add(tag)
+      group.evidence.push({id:note.problemId,practiceId:note.id,quote:note.text || note.insight,at:note.occurredAt,inferred:false})
+      for (const tag of tags) tagsByMistake.get(name)!.add(tag)
     }
   }
   const canonicalByNote = new Map(practices.map(p=>[p.id,p.canonicalId]))
@@ -190,7 +186,7 @@ export function profileContext(profile: CoachProfile) {
   return {
     summary:profile.summary, levels:profile.levels,
     topics:profile.topics.slice(0,8).map(({tag,attempted,solved,independent,assisted,state})=>({tag,attempted,solved,independent,assisted,state})),
-    hypotheses:profile.mistakes.slice(0,6).map(({name,count,evidence,subsequent})=>({name,count,examples:evidence.slice(0,2).map(e=>e.id),subsequent})),
+    reportedMistakes:profile.mistakes.slice(0,6).map(({name,count,evidence,subsequent})=>({name,count,examples:evidence.slice(0,2).map(e=>e.id),subsequent})),
     latestNotes:profile.memories.slice(0,6).map(n=>({id:n.problemId,note:n.text.slice(0,280),insight:n.insight.slice(0,150),assistance:n.assistance,minutes:n.minutes})),
   }
 }

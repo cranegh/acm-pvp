@@ -5,6 +5,7 @@ import type { ModelUpdate } from '../shared/types'
 import type { Fetcher } from './network'
 import type { ModelConnection, SettingsStore } from './settings'
 
+import { defaultWindow, replyReserve, tokenCost } from '../shared/modelBudget'
 import { runCodex } from './codex'
 
 type Message = Record<string, unknown>
@@ -23,6 +24,7 @@ function failure(status:number) {
 export class ModelClient implements Model {
   constructor(private readonly settings:SettingsStore, private readonly transport:Fetcher) {}
   isConfigured(){return this.settings.isConfigured()}
+  contextTokens(){return this.settings.contextTokens ?? (this.settings.useCodex ? 65_536 : defaultWindow)}
   private async request(connection:ModelConnection,route:string,signal:AbortSignal,body?:Message) {
     const {url,key}=connection
     let response:Response
@@ -84,14 +86,44 @@ export class ModelClient implements Model {
     const signal=AbortSignal.any([AbortSignal.timeout(150_000),...(request.signal?[request.signal]:[])])
     const tools=request.tools??[]
     const messages:Message[]=[{role:'system',content:request.system},...request.messages.map(m=>({role:m.role,content:m.content}))]
-    const definitions=tools.map(({name,description,parameters})=>({type:'function',function:{name,description,parameters}}))
+    let definitions=tools.map(({name,description,parameters})=>({type:'function',function:{name,description,parameters}}))
     let calls=0
+    const window=this.contextTokens()
+    const trimTools=()=>{
+      let over=tokenCost(JSON.stringify([messages,definitions]))+replyReserve(window)-window
+      for (const message of messages) {
+        if (over<=0) return
+        if (message.role!=='tool'||typeof message.content!=='string') continue
+        const size=tokenCost(message.content)
+        if (size<60)continue
+        message.content='{"error":"上下文空间不足，请缩小查询范围或分页。"}'
+        over-=size-50
+      }
+    }
     for(let step=0;step<MAX_STEPS;step++) {
       signal.throwIfAborted()
+      if (step) trimTools()
+      request.beforeStep?.()
       const options:Message={messages,model:config.model,stream:false}
       if(definitions.length)options.tools=definitions
       if(request.json)options.response_format={type:'json_object'}
-      const reply=await this.request(config,'/chat/completions',signal,options)
+      let reply:Message
+      try {
+        reply=await this.request(config,'/chat/completions',signal,options)
+      } catch (error) {
+        // Retry only an initial schema rejection. Never replay a tool write.
+        if(step || !definitions.length || !request.onToolsUnavailable ||
+          !(error instanceof Error && error.message.includes('不接受当前请求')))throw error
+        request.beforeStep?.()
+        signal.throwIfAborted()
+        request.onToolsUnavailable()
+        definitions=[]
+        delete options.tools
+        messages[0]={role:'system',content:request.system+'\n本次无法使用工具，不能再查询、保存或创建训练单。请明确说明限制。'}
+        reply=await this.request(config,'/chat/completions',signal,options)
+      }
+      signal.throwIfAborted()
+      request.beforeStep?.()
       const choice=asObject(Array.isArray(reply.choices)?reply.choices[0]:null)
       const message=asObject(choice.message)
       const actions=Array.isArray(message.tool_calls)?message.tool_calls:[]
@@ -101,13 +133,14 @@ export class ModelClient implements Model {
         return content
       }
       calls+=actions.length
-      if(calls>MAX_CALLS||!tools.length) throw new Error('模型请求了未启用的工具或超过了调用上限。')
+      if(calls>MAX_CALLS||!definitions.length) throw new Error('模型请求了未启用的工具或超过了调用上限。')
       // Some providers require this opaque field on the next turn of a tool loop.
       // It stays in this function and is never stored in logs or sent to the UI.
       messages.push({role:'assistant',content:message.content??null,tool_calls:actions,
         ...(typeof message.reasoning_content==='string'?{reasoning_content:message.reasoning_content}:{})})
       for (const action of actions) {
         signal.throwIfAborted()
+        request.beforeStep?.()
         const call=asObject(action), fn=asObject(call.function)
         const tool=tools.find(t=>t.name===fn.name)
         if(typeof call.id!=='string'||!tool)throw new Error('模型尝试调用未授权的工具。')

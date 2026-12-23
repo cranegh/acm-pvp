@@ -14,6 +14,7 @@ const preferences = z.object({
   onboarded:z.boolean(),
 })
 const nonSecretModel = z.object({
+  contextTokens:z.number().int().min(8192).max(2_000_000).optional(),
   provider:z.enum(['deepseek','openai','moonshot','custom']),
   url:z.string().trim().max(1024),
   model:z.string().trim().max(160),
@@ -136,8 +137,9 @@ export class SettingsStore {
     // Never reuse an existing credential with another endpoint, even on a matching host.
     const same=sameBase(url,this.state.model.url) && provider===this.state.model.provider
     const key=input?.key===undefined?(same?this.getSecret('model'):''):validateKey(input.key.trim())
-    return {provider,url,model,key}
+    return {provider,url,model,key,...(parsed.data.contextTokens ? {contextTokens:parsed.data.contextTokens} : {})}
   }
+  get contextTokens(){return this.state.model.contextTokens}
   get useCodex(){return this.state.codex}
   isConfigured() {
     if(this.useCodex)return true
@@ -145,7 +147,11 @@ export class SettingsStore {
     return !!model && (!!key || (provider==='custom' && isLocal(new URL(url))))
   }
   saveModel(input:ModelUpdate) {
-    if(input?.codex===true) return this.persist({...this.state,codex:true})
+    if(input?.codex===true) {
+      const model=nonSecretModel.safeParse({...this.state.model,contextTokens:input.contextTokens})
+      if(!model.success)throw new Error('请检查上下文窗口大小。')
+      return this.persist({...this.state,model:model.data,codex:true})
+    }
     const {key,...model}=this.connection(input)
     if(!model.model) throw new Error('请选择模型或输入模型 ID。')
     this.persistWithSecret({...this.state,model,codex:false},'model',key)

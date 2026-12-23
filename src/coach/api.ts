@@ -36,7 +36,7 @@ export interface CoachProfile {
   }
   topics: Topic[]
   mistakes: Mistake[]
-  /** Current notes are the source of personal memories. Edits take effect on the next read. */
+  /** Manually entered practice records. Separate from the model-maintained memory. */
   memories: Practice[]
   evidence: { id: string; title: string; url: string; tags: string[]; solved: boolean }[]
   levels: Partial<Record<Platform, { value: number; basis: string }>>
@@ -107,7 +107,7 @@ export interface CoachThread {
   problemId?: string
   vpId?: string
 }
-export type CoachAction = 'hint' | 'explain' | 'review' | 'note' | 'vp' | 'analyse'
+export type CoachAction = 'hint' | 'explain' | 'review' | 'vp' | 'analyse'
 export interface ChatInput {
   text: string
   threadId?: number
@@ -116,12 +116,24 @@ export interface ChatInput {
   vpId?: string | null
   blind?: boolean
   action?: CoachAction
+  noMemory?: boolean
   /** Only valid with a specific problem and permission in the app settings. */
   includeCode?: boolean
   codeId?: number
   codePreview?: string
 }
+export interface MessageSource {
+  threadId: number
+  messageId: number
+  createdAt: number
+  problemId?: string
+  /** Other problems mentioned in this source also inherit blind protection. */
+  relatedIds?: string[]
+}
 export interface CoachMemory {
+  sources: MessageSource[]
+  observedAt: number
+  localOnly?: boolean
   id: number
   content: string
   tags: string[]
@@ -135,7 +147,16 @@ export interface CoachMemoryUpdate {
   content: string
   action: 'add' | 'update'
 }
+export interface TrainingPreview {
+  blind: boolean
+  count: number
+  minutes: number
+  items?: Pick<TrainingItem, 'id' | 'title' | 'minutes'>[]
+}
 export interface ChatMessage {
+  reuse?: 'allowed' | 'local' | 'unreviewed'
+  citations?: MessageSource[]
+  preview?: TrainingPreview
   id: number
   role: 'user' | 'assistant'
   content: string
@@ -143,8 +164,6 @@ export interface ChatMessage {
   problemId?: string
   vpId?: string
   practiceId?: number
-  /** When a user's note is ambiguous, let them pick and save their original words. */
-  choices?: {id: string; label: string; action?: 'hint' | 'explain' | 'note'}[]
   session?: TrainingSet
   sessionDeleted?: boolean
   source?: 'model' | 'local'
@@ -171,7 +190,11 @@ export interface CoachApi {
   cancel(input?: Record<string, never>): void
   /** Apply a confirmed correction or remove a saved memory. Does not edit OJ submissions. */
   revise(input: {id: number; remove?: boolean; text?: string; assistance?: Assistance; minutes?: number | null; problemId?: string}): Practice | null
-  memories(input?: Record<string, never>): CoachMemory[]
+  historyAccess(): boolean
+  setHistoryAccess(input: {enabled: boolean}): void
+  setMessageAccess(input: {messageId: number; allowed: boolean}): void
+  confirmTraining(input: {messageId: number}): ChatLog
+  memories(input?: {includeLocal?: boolean}): CoachMemory[]
   saveMemory(input: {id?: number; content: string; tags?: string[]}): CoachMemory
   deleteMemory(input: {id: number}): void
 }

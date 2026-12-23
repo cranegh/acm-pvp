@@ -459,24 +459,17 @@ test('历史 manual 与 local 训练单记录可正常读取并参与 displayNo 
   assert.equal(loaded[1].displayNo, 1)
 })
 
-test('对话选题未配置模型时给出配置指引，按题号重做原题仍可创建训练单', async t => {
+test('对话未连接模型时不执行重做，直接调用训练功能仍可重做原题', async t => {
   const {coach} = fixture(t)
   const guide = await coach.chat({text: '给我推荐一道 1200 分的二分题'})
   const guideReply = guide.messages.at(-1)!
   assert.equal(guideReply.session, undefined)
-  assert.match(guideReply.content, /配置模型/)
-
-  const retest = await coach.chat({text: '给我重做原题 CF4A', problemId: 'codeforces/4A'})
-  const retestReply = retest.messages.at(-1)!
-  assert.ok(retestReply.session)
-  assert.equal(retestReply.session.mode, 'local')
-  assert.equal(retestReply.session.items[0].id, 'codeforces/4A')
-
-  const shortRetest = await coach.chat({text: '重做原题 CF4A'})
-  const shortReply = shortRetest.messages.at(-1)!
-  assert.ok(shortReply.session)
-  assert.equal(shortReply.session.mode, 'local')
-  assert.equal(shortReply.session.items[0].id, 'codeforces/4A')
+  assert.match(guideReply.content, /连接模型/)
+  for (const text of ['给我重做原题 CF4A', '重做原题 CF4A']) {
+    const result = await coach.chat({text})
+    assert.equal(result.messages.at(-1)?.session, undefined)
+  }
+  assert.deepEqual(coach.sessions(), [])
 
   const aliasRetest = await coach.recommend({sourceId: 'CF4A', blind: true})
   assert.equal(aliasRetest.mode, 'local')

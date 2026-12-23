@@ -1,6 +1,6 @@
 {
   "name": "acm-pvp",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "本地算法竞赛训练、AI 教练与虚拟参赛评分",
   "productName": "ACM PvP",

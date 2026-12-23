@@ -5,12 +5,28 @@ import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {exportData} from '../../src/main/database'
 import {fixture} from '../fixture'
+import {asProblem, requireProblem} from '../../src/data/identity'
+import {invoke,simulate} from './modelFixture'
+
+async function createFromChat(f: ReturnType<typeof fixture>, id: string) {
+  const problem = asProblem(requireProblem(id), '真实标题 ' + id)
+  f.store.catalog([problem])
+  simulate(f, async req => {
+    await invoke(req, 'catalog_search', {q: id})
+    await invoke(req, 'propose_training', {items: [{id:problem.id,minutes:30}]})
+    return '请确认'
+  })
+  const log = await f.coach.chat({text:'选一道题',blind:true})
+  const reply = log.messages.at(-1)!
+  assert.ok(reply.preview, reply.content)
+  return f.coach.confirmTraining({messageId: reply.id})
+}
 
 test('删除首单重排后旧聊天仍能刷新第二单最新编号、完成状态与真实标题', async t => {
   const f = fixture(t)
   const {coach, db} = f
-  const first = await coach.chat({text: '重做 CF4A', blind: true})
-  const second = await coach.chat({text: '重做 P1001', blind: true})
+  const first = await createFromChat(f, 'CF4A')
+  const second = await createFromChat(f, 'P1001')
   const firstSession = first.messages.at(-1)!.session!
   const secondMsg = second.messages.at(-1)!
   const secondSession = secondMsg.session!
@@ -53,9 +69,10 @@ test('删除首单重排后旧聊天仍能刷新第二单最新编号、完成�
 })
 
 test('满200条删首单并补单后旧聊天标记已删除且主键不复用', async t => {
-  const {coach, db} = fixture(t)
-  const first = await coach.chat({text: '重做 CF4A', blind: true})
-  const second = await coach.chat({text: '重做 P1001', blind: true})
+  const f = fixture(t)
+  const {coach, db} = f
+  const first = await createFromChat(f, 'CF4A')
+  const second = await createFromChat(f, 'P1001')
   const firstMsg = first.messages.at(-1)!
   const firstSession = firstMsg.session!
   const secondSession = second.messages.at(-1)!.session!
@@ -66,7 +83,7 @@ test('满200条删首单并补单后旧聊天标记已删除且主键不复用',
   for (let i = 0; i < 198; i++) copySet.run(secondSession.id)
 
   coach.updateSession({id: firstSession.id, action: 'delete'})
-  const added = await coach.chat({text: '重做 P1001', blind: true})
+  const added = await createFromChat(f, 'P2001')
   const addedSession = added.messages.at(-1)!.session!
 
   assert.equal(coach.sessions({limit:200}).length,200)

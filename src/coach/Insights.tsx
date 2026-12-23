@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, RefreshCw, Search, X } from 'lucide-react';
 import type { PageProps } from '../shared/ui';
 import { api, toast, useRevision } from '../shared/ui';
 import type { CoachMemory, CoachProfile, Topic } from './api';
+import { SourceLink } from './SourceLink';
 import type { Practice } from '../data/api';
 import type { Platform } from '../shared/types';
 import { platformName } from '../shared/types';
@@ -40,7 +41,7 @@ const TAB_META: Record<TabKey, { label: string; placeholder: string; searchLabel
     searchLabel: '搜索常见错误',
   },
   memories: {
-    label: '卡点原话',
+    label: '练习记录',
     placeholder: '搜索复盘内容、题号或错误',
     searchLabel: '搜索卡点原话',
   },
@@ -59,8 +60,6 @@ const PAGE_SIZE: Record<TabKey, number> = {
   memories: 6,
   coachMemories: 8,
 };
-
-const MAX_COACH_MEMORY_LENGTH = 60;
 
 function parseInitialTab(value: string | undefined): TabKey {
   if (value === 'topics' || value === 'mistakes' || value === 'memories' || value === 'coachMemories') {
@@ -340,7 +339,7 @@ export default function Page({ params, go }: PageProps) {
       try {
         const [data, distilled] = await Promise.all([
           api.coach.profile(),
-          api.coach.memories(),
+          api.coach.memories({includeLocal:true}),
         ]);
         if (!cancelled) {
           setProfile(data);
@@ -633,13 +632,9 @@ export default function Page({ params, go }: PageProps) {
 
   const saveCoachMemEdit = async () => {
     if (!coachMemDraft || savingCoachMem) return;
-    const content = coachMemDraft.content.replace(/\s+/g, ' ').trim();
+    const content = coachMemDraft.content.trim();
     if (!content) {
       setCoachMemFormError('记忆内容不能为空。');
-      return;
-    }
-    if (content.length > MAX_COACH_MEMORY_LENGTH) {
-      setCoachMemFormError(`单条记忆不能超过 ${MAX_COACH_MEMORY_LENGTH} 个字符。`);
       return;
     }
     const tags = coachMemDraft.tags
@@ -879,7 +874,7 @@ export default function Page({ params, go }: PageProps) {
               aria-labelledby={`ins-tab-${tab}`}
             >
               {(tab === 'memories' || tab === 'coachMemories') && (
-                <p className="muted">卡点和长期记忆需分别管理。修改或删除后，旧聊天中的原文和提炼摘要、已有导出及备份仍会保留。</p>
+                <p className="muted">更正或删除后，教练会停用旧来源和相关记忆。原聊天仍可在本机回看，已有导出与备份保持不变。</p>
               )}
               {allCount > 0 && (
                 <div className="ins-result-line">
@@ -932,8 +927,8 @@ export default function Page({ params, go }: PageProps) {
                   </EmptyState>
                 ) : tab === 'memories' ? (
                   <EmptyState
-                    title="还没有卡点原话"
-                    description="完成练习后记录复盘，或在教练中用「记卡点」模式保存原话，这里会展示可查看和修正的 L2 记忆。"
+                    title="还没有练习记录"
+                    description="在题目页手动填写的练习和复盘记录会显示在这里。聊天中交给教练记住的内容请看「长期记忆」。"
                   >
                     <button type="button" className="btn primary" onClick={() => go('history')}>
                       去补记
@@ -948,7 +943,7 @@ export default function Page({ params, go }: PageProps) {
                 ) : (
                   <EmptyState
                     title="还没有长期记忆"
-                    description="连接模型后，教练会在有意义的复盘、讲解或卡点对话结束时自动提炼 0–2 条可迁移规律（上限 20 条），并支持在此随时删改。"
+                    description="与教练聊聊你的目标、想做的题或训练经历。保存后可以在这里查原话、更正进度或删除。"
                   >
                     <button type="button" className="btn primary" onClick={() => go('coach')}>
                       去和教练复盘
@@ -1415,10 +1410,17 @@ export default function Page({ params, go }: PageProps) {
                           >
                             <div className="ins-memory-head">
                               <div className="ins-memory-meta">
-                                <span className="ins-memory-date mono">
-                                  {formatDateTime(memory.updatedAt)}
+                                <span className="ins-memory-date mono" title="记忆内容发生时间">
+                                  发生于 {formatDateTime(memory.observedAt)}
                                 </span>
-                                <span className="badge blue">L3 长期记忆</span>
+                                {memory.updatedAt > memory.observedAt && (
+                                  <span className="ins-small-meta">
+                                    更新于 {formatDateTime(memory.updatedAt)}
+                                  </span>
+                                )}
+                                <span className="badge blue">长期记忆</span>
+                                <span className="muted">#{memory.id}</span>
+                                {memory.localOnly && <span className="badge orange">旧版记录 · 仅本机</span>}
                                 {memory.sourceProblemId && (
                                   <button
                                     type="button"
@@ -1488,6 +1490,10 @@ export default function Page({ params, go }: PageProps) {
                               </div>
                             )}
                             <p className="ins-memory-text">{memory.content}</p>
+                            {memory.sources.length > 0 && <div className="row">
+                              <span className="ins-small-meta">原话来源</span>
+                              {memory.sources.map(source => <SourceLink key={`${source.messageId}-${source.createdAt}`} source={source}/>)}
+                            </div>}
                           </article>
                         );
                       })}
@@ -1671,7 +1677,7 @@ export default function Page({ params, go }: PageProps) {
               <div>
                 <h2 id="ins-coach-mem-title">编辑长期记忆</h2>
                 <p className="ins-modal-sub">
-                  最多 {MAX_COACH_MEMORY_LENGTH} 字。修改后，教练将在下次对话中使用新内容。
+                  {coachMemDraft.memory.localOnly ? '保存后授权教练使用这条旧版记忆，并保留原有记录。' : '更正后将以你的修改为准，并保留原出处与发生日期。'}
                 </p>
               </div>
               <button
@@ -1693,12 +1699,11 @@ export default function Page({ params, go }: PageProps) {
             >
               <div className="field">
                 <label htmlFor="ins-coach-mem-content">
-                  记忆内容（{coachMemDraft.content.trim().length}/{MAX_COACH_MEMORY_LENGTH}）
+                  记忆内容
                 </label>
                 <textarea
                   id="ins-coach-mem-content"
                   value={coachMemDraft.content}
-                  maxLength={MAX_COACH_MEMORY_LENGTH}
                   onChange={(event) =>
                     setCoachMemDraft((current) =>
                       current ? { ...current, content: event.target.value } : current,

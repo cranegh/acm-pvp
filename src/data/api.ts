@@ -92,6 +92,7 @@ export interface DataSnapshot {
   ratings: OfficialRating[]
 }
 export interface ProblemQuery {
+  forCoach?: boolean
   /** Restrict to exact source IDs returned by a catalog sync. */
   syncedOnly?: boolean
   excludeCanonicalIds?: string[]
@@ -155,14 +156,14 @@ export interface Statement {
 }
 export interface DataService {
   /** In-process API. IPC bridges may wrap synchronous methods with Promise. */
-  snapshot(input?: {includeCatalog?: boolean; syncedOnly?: boolean}): DataSnapshot
+  snapshot(input?: {includeCatalog?: boolean; syncedOnly?: boolean; forCoach?: boolean}): DataSnapshot
   summary(input?: {days?: number}): DataSummary
   status(): SyncStatus[]
   sync(input?: {platform?: Platform; full?: boolean}): Promise<SyncStatus[]>
   syncCatalog(input: {platform: Platform; full?: boolean}): Promise<SyncStatus>
   search(input?: ProblemQuery): {total: number; problems: Problem[]}
   tags(input?: {platform?: Platform}): string[]
-  getProblem(input: {id: string}): ProblemDetails
+  getProblem(input: {id: string; forCoach?: boolean}): ProblemDetails
   getStatement(input: {id: string; refresh?: boolean}): Promise<Statement>
   savePractice(input: PracticeInput): Practice
   deletePractice(input: {id: number}): void

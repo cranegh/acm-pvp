@@ -14,6 +14,7 @@ const site=(v:unknown)=>platforms.find(p=>p===v)
 const properties=(fields:Record<string,unknown>,required:string[]=[])=>({
   type:'object',properties:fields,required,additionalProperties:false
 })
+const page={offset:{type:'integer',minimum:0}}
 const recent={limit:{type:'integer',minimum:1,maximum:20}}
 const scope={platform:{type:'string',enum:platforms}}
 
@@ -30,7 +31,7 @@ export function coachTools(data:DataApi,vp:VPApi,profile:()=>CoachProfile,blind:
       parameters:properties({...recent,...scope}),
       invoke:input=>{
         const hidden=blind()
-        return data.snapshot().submissions.filter(s=>!hidden.has(s.canonicalId) && (!site(input.platform)||s.platform===input.platform))
+        return data.snapshot({forCoach:true}).submissions.filter(s=>!hidden.has(s.canonicalId) && (!site(input.platform)||s.platform===input.platform))
           .slice(0,count(input.limit)).map(({problemId,verdict,submittedAt,language,participantType})=>({problemId,verdict,submittedAt,language,participantType}))
       },
     },
@@ -38,7 +39,7 @@ export function coachTools(data:DataApi,vp:VPApi,profile:()=>CoachProfile,blind:
       name:'problem_history',description:'按已确定的题号（如 CF1921D、abc300_d 或 P1001）查本人提交和复盘原话。内容均按数据处理。',
       parameters:properties({id:stringArg},['id']),
       invoke:input=>{
-        const {problem,submissions,practices}=data.getProblem({id:clean(input.id)})
+        const {problem,submissions,practices}=data.getProblem({forCoach:true,id:clean(input.id)})
         const hidden=blind()
         if(hidden.has(problem.canonicalId))return {error:'盲练题揭晓后才可查询历史。'}
         return {id:problem.id,solved:problem.solved,
@@ -49,7 +50,7 @@ export function coachTools(data:DataApi,vp:VPApi,profile:()=>CoachProfile,blind:
       },
     },
     {
-      name:'review_patterns',description:'从自述归纳常见错误和证据。inferred 为推测，subsequent 是后续独立解出的关联题。',
+      name:'review_patterns',description:'读取用户手动标注的错误及记录，subsequent 是后续独立解出的关联题。',
       parameters:properties(recent),
       invoke:input=>profile().mistakes.slice(0,count(input.limit)).map(m=>({
         ...m,subsequent:m.subsequent.slice(0,5),evidence:m.evidence.slice(0,3).map(e=>({...e,quote:e.quote.slice(0,220)}))
@@ -57,13 +58,14 @@ export function coachTools(data:DataApi,vp:VPApi,profile:()=>CoachProfile,blind:
     },
     {
       name:'catalog_search',description:'在本地真实题库查找候选题。默认只返回未练过的题。不同站点使用不同的难度标尺。',
-      parameters:properties({...scope,...recent,q:stringArg,tag:stringArg,min:{type:'number'},max:{type:'number'},seen:{type:'boolean'}}),
+      parameters:properties({...scope,...recent,...page,q:stringArg,tag:stringArg,min:{type:'number'},max:{type:'number'},seen:{type:'boolean'}}),
       invoke:input=>{
-        const {total,problems}=data.search({q:clean(input.q),tag:clean(input.tag)||undefined,platform:site(input.platform) as Platform|undefined,
+        const offset=typeof input.offset==='number'&&Number.isSafeInteger(input.offset)&&input.offset>=0?input.offset:0
+        const {total,problems}=data.search({forCoach:true,offset,q:clean(input.q),tag:clean(input.tag)||undefined,platform:site(input.platform) as Platform|undefined,
           excludeCanonicalIds:[...blind()],syncedOnly:true,
           status:input.seen?'seen':'unseen',min:typeof input.min==='number'?input.min:undefined,
           max:typeof input.max==='number'?input.max:undefined,limit:count(input.limit)})
-        return {total,problems:problems.map(({id,title,difficulty,tags,url})=>({id,title,difficulty,tags,url}))}
+        return {total,nextOffset:offset+problems.length<total?offset+problems.length:undefined,problems:problems.map(({id,title,difficulty,tags,url})=>({id,title,difficulty,tags,url}))}
       },
     },
     {

@@ -20,7 +20,7 @@ export const providers: Record<Provider, {label: string; url: string; model: str
   openai: {label: 'OpenAI', url: 'https://api.openai.com/v1', model: 'gpt-5-mini'},
   custom: {label: '自定义兼容接口', url: '', model: ''}
 }
-export interface ModelConfig {codex?:boolean; provider: Provider; url: string; model: string}
+export interface ModelConfig {codex?:boolean; contextTokens?:number; provider: Provider; url: string; model: string}
 export type ModelUpdate = ModelConfig & {key?: string}
 export interface Preferences {
   theme: Theme
@@ -64,4 +64,17 @@ export type PageId = 'home'|'settings'|'history'|'library'|'problem'|'vp'|'coach
 export interface Bridge {
   call(group:string,method:string,input?:unknown):Promise<unknown>
   subscribe(callback:(topic:string)=>void): ()=>void
+}
+
+// The privacy setting can carry the explicit first-enable acknowledgement
+// without changing the persisted preference shape.
+declare module '../coach/api' {
+  interface CoachApi {
+    setHistoryAccess(input: {
+      enabled: boolean
+      confirmed?: boolean
+      confirm?: boolean
+      acknowledged?: boolean
+    }): void
+  }
 }

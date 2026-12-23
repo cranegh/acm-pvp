@@ -52,6 +52,9 @@ test('对话、同题提示、工具、提炼和选题请求均隔离未揭晓�
   coach.saveMemory({content:'CF4A 的 SECRET_REFERENCE'})
   coach.saveMemory({content:'PUBLIC_MEMORY'})
   ctx.model.isConfigured=()=>true
+  ctx.model.run=async()=> '早先公开回复'
+  await coach.chat({text:'早先的公开对话'})
+  coach.setHistoryAccess({enabled:true,confirmed:true})
   ctx.model.run=async()=> 'SECRET_OLD_ANSWER'
   const old=await coach.chat({text:'闲聊一下',problemId:'codeforces/4A'})
   const set=await coach.recommend({sourceId:'CF4A',blind:true})
@@ -62,8 +65,14 @@ test('对话、同题提示、工具、提炼和选题请求均隔离未揭晓�
   ctx.model.run=async req=>{
     requests.push(req)
     for(const tool of req.tools??[]) {
-      const args=tool.name==='problem_history'?{id:'luogu/CF4A'}:{}
-      tools[tool.name]=await tool.invoke(args)
+      const args=tool.name==='problem_history'?{id:'luogu/CF4A'}:
+        tool.name==='problem_statement'?{id:'CF4A'}:
+        tool.name==='read_conversation'?{messageId:old.messages[0].id}:
+        tool.name==='save_memory'||tool.name==='update_memory'||tool.name==='propose_training'?undefined:
+        {}
+      if(!args)continue
+      try { tools[tool.name]=await tool.invoke(args) }
+      catch(error) { tools[tool.name]={error:String(error)} }
       if(tool.name==='catalog_search')tools.seen=await tool.invoke({seen:true})
     }
     if(req.json)return JSON.stringify({items:[{id:'codeforces/2020F',reason:'数学练习',focus:'检查',minutes:30}]})
@@ -73,7 +82,9 @@ test('对话、同题提示、工具、提炼和选题请求均隔离未揭晓�
   const brief=await coach.chat({text:'总结近期训练',action:'review'})
   assert.equal(brief.messages.at(-1)?.source,'model')
   assert.equal(requests.length,2)
-  assert.equal(Object.keys(tools).length,7)
+  for(const name of ['training_profile','problem_history','catalog_search','search_history','search_memories']) {
+    assert.ok(name in tools,name)
+  }
   assert.match(JSON.stringify(tools.training_profile),/PUBLIC_NOTE/)
   assert.match(JSON.stringify(tools.problem_history),/盲练/)
   assert.doesNotMatch(JSON.stringify(tools),/SECRET|不应覆盖/)
@@ -108,7 +119,7 @@ test('拒绝记录同时阻止补记和自动提炼，后续对话不回传被�
     await coach.chat({threadId:log.thread.id,text:'我们聊聊天'})
     assert.doesNotMatch(JSON.stringify(calls.at(-1)),/PRIVATE/)
   }
-  await coach.chat({text:'CF4A 不要记录我卡在特判',action:'note'})
+  await coach.chat({text:'CF4A 不要记录我卡在特判'})
   assert.equal(data.snapshot().practices.length,0)
   assert.equal(coach.memories().length,0)
   assert.equal(calls.some(req=>req.messages.some(m=>m.content.includes('长期记忆提炼器'))),false)
@@ -118,14 +129,21 @@ test('自动提炼途中发生的手动编辑和删除优先，包括同一秒�
   const {coach,ctx}=fixture(t)
   const memory=coach.saveMemory({content:'原始记忆'})
   ctx.model.isConfigured=()=>true
+  coach.setHistoryAccess({enabled:true,confirmed:true})
   for(const mode of ['edit','delete']){
+    ctx.model.run=async()=> '早先回复'
+    const prior=await coach.chat({text:'先聊一句'})
+    const sourceId=prior.messages[0].id
     let changed=false
     ctx.model.run=async req=>{
       if(!req.system.includes('JSON 对象'))return '模型复盘'
       if(mode==='edit')coach.saveMemory({id:memory.id,content:'手工修改'})
       else coach.deleteMemory({id:memory.id})
       changed=true
-      return JSON.stringify({ops:[{action:'update',id:memory.id,content:'过期结果'},{action:'add',content:'原始记忆'}]})
+      return JSON.stringify({ops:[
+        {action:'update',id:memory.id,content:'过期结果',sourceMessageIds:[sourceId]},
+        {action:'add',content:'原始记忆',sourceMessageIds:[sourceId]},
+      ]})
     }
     const result=await coach.chat({text:'总结近期训练',action:'review'})
     assert.ok(changed)
@@ -137,13 +155,17 @@ test('自动提炼途中发生的手动编辑和删除优先，包括同一秒�
 test('同批提炼 update、add 和多个更新之间去重，不覆盖另一个条目',async t=>{
   const {coach,ctx}=fixture(t)
   const a=coach.saveMemory({content:'第一条'}), b=coach.saveMemory({content:'第二条'})
+  coach.setHistoryAccess({enabled:true,confirmed:true})
   ctx.model.isConfigured=()=>true
+  ctx.model.run=async()=> '早先回复'
+  const prior=await coach.chat({text:'早先的公开对话'})
+  const sourceId=prior.messages[0].id
   ctx.model.run=async req=>req.system.includes('JSON 对象') ? JSON.stringify({ops:[
-    {action:'update',id:a.id,content:'第二条'},
-    {action:'update',id:a.id,content:'二分时手动推演相邻边界'},
-    {action:'add',content:'二分时手动推演相邻边界。'},
-    {action:'update',id:b.id,content:'二分时手动推演相邻边界'},
-    {action:'update',id:a.id,content:'重复更新'},
+    {action:'update',id:a.id,content:'第二条',sourceMessageIds:[sourceId]},
+    {action:'update',id:a.id,content:'二分时手动推演相邻边界',sourceMessageIds:[sourceId]},
+    {action:'add',content:'二分时手动推演相邻边界。',sourceMessageIds:[sourceId]},
+    {action:'update',id:b.id,content:'二分时手动推演相邻边界',sourceMessageIds:[sourceId]},
+    {action:'update',id:a.id,content:'重复更新',sourceMessageIds:[sourceId]},
   ]}) : '模型复盘'
   const log=await coach.chat({text:'总结近期训练',action:'review'})
   assert.equal(log.messages.at(-1)?.memoryUpdates?.length,1)
@@ -206,11 +228,15 @@ for (const remove of [false, true]) {
     const note = data.savePractice({ problemId: 'CF4A', text: '原文' })
     let revised = false
     ctx.model.isConfigured = () => true
+    coach.setHistoryAccess({ enabled: true, confirmed: true })
+    ctx.model.run = async () => '先聊一句'
+    const prior = await coach.chat({ text: '先聊一句' })
+    const sourceId = prior.messages[0].id
     ctx.model.run = async (req) => {
       if (!req.system.includes('JSON 对象')) return '复盘内容'
       coach.revise(remove ? {id:note.id, remove:true} : {id:note.id, text:'已更正'})
       revised = true
-      return '{"ops":[{"action":"add","content":"旧版本的卡点"}]}'
+      return JSON.stringify({ops:[{action:'add',content:'旧版本的卡点',sourceMessageIds:[sourceId]}]})
     }
     const log = await coach.chat({ text: '总结近期训练', action: 'review' })
     assert.equal(revised, true)

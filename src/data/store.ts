@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { practiceChanging } from '../coach/privacy'
 import type { AppContext } from '../shared/core'
 import type { Platform } from '../shared/types'
 import type {
@@ -342,7 +343,7 @@ export class Store {
     }
   }
 
-  private activityCte(): { sql: string; params: SqlValue[] } {
+  private activityCte(forCoach = false): { sql: string; params: SqlValue[] } {
     const visible = this.visibleCte()
     return {
       sql: `${visible.sql},
@@ -357,6 +358,7 @@ export class Store {
             CASE WHEN p.outcome = 'solved' THEN 1 ELSE 0 END
           FROM data_practices p
           JOIN visible_accounts v ON v.platform = p.platform AND v.account = p.account
+          ${forCoach ? 'WHERE p.coach_allowed=1' : ''}
         )`,
       params: visible.params,
     }
@@ -566,7 +568,7 @@ export class Store {
       default: throw new Error('题目排序方式无效')
     }
 
-    const activity = this.activityCte()
+    const activity = this.activityCte(input.forCoach)
     const cte = `${activity.sql},
       stats AS (
         SELECT canonical_id,
@@ -617,7 +619,7 @@ export class Store {
       ORDER BY ${query.orderBy}${suffix}`, params).map((row) => this.toProblem(row))
   }
 
-  snapshot(input: { includeCatalog?: boolean; syncedOnly?: boolean } = {}): DataSnapshot {
+  snapshot(input: { includeCatalog?: boolean; syncedOnly?: boolean; forCoach?: boolean } = {}): DataSnapshot {
     if (!input || typeof input !== 'object') throw new Error('快照参数无效')
     if (input.includeCatalog !== undefined && typeof input.includeCatalog !== 'boolean') {
       throw new Error('includeCatalog 必须是布尔值')
@@ -626,10 +628,11 @@ export class Store {
       problems: this.listProblems({
         status: input.includeCatalog || input.syncedOnly ? 'all' : 'seen',
         syncedOnly: input.syncedOnly,
+        forCoach: input.forCoach,
         sort: 'recent',
       }, undefined, input.syncedOnly),
       submissions: this.submissionHistory(),
-      practices: this.practiceHistory(),
+      practices: this.practiceHistory(undefined, input.forCoach),
       ratings: this.ratingHistory(),
     }
   }
@@ -730,7 +733,7 @@ export class Store {
       ORDER BY s.submitted_at DESC, s.id DESC`, params).map((row) => this.toSubmission(row))
   }
 
-  private practiceHistory(canonicalId?: string): Practice[] {
+  private practiceHistory(canonicalId?: string, forCoach = false): Practice[] {
     const visible = this.visibleCte()
     const params = [...visible.params]
     let where = ''
@@ -742,7 +745,7 @@ export class Store {
       SELECT ${PRACTICE_SELECT}
       FROM data_practices p
       JOIN visible_accounts v ON v.platform = p.platform AND v.account = p.account
-      ${where}
+      ${where} ${forCoach ? (where ? 'AND' : 'WHERE') + ' p.coach_allowed=1' : ''}
       ORDER BY p.occurred_at DESC, p.id DESC`, params).map((row) => this.toPractice(row))
   }
 
@@ -777,14 +780,14 @@ export class Store {
       ORDER BY platform, account`, visible.params).map((row) => this.toRating(row))
   }
 
-  private canonicalActivity(canonicalId: string): {
+  private canonicalActivity(canonicalId: string, forCoach = false): {
     seen: boolean
     solved: boolean
     attempts: number
     firstAt: number | null
     lastAt: number | null
   } {
-    const activity = this.activityCte()
+    const activity = this.activityCte(forCoach)
     const row = this.row(`${activity.sql}
       SELECT COUNT(*) AS activities,
         COALESCE(SUM(CASE WHEN kind = 0 THEN 1 ELSE 0 END), 0) AS attempts,
@@ -807,10 +810,10 @@ export class Store {
     return { ...problem, ...activity }
   }
 
-  getProblem(input: { id: string }): ProblemDetails {
+  getProblem(input: { id: string; forCoach?: boolean }): ProblemDetails {
     if (!input || typeof input !== 'object') throw new Error('题目查询参数无效')
     const ref = this.parseProblemRef(input.id)
-    const activity = this.canonicalActivity(ref.canonicalId)
+    const activity = this.canonicalActivity(ref.canonicalId, input.forCoach)
     const exact = this.row('SELECT * FROM data_problems WHERE id = ?', [ref.id])
     const sources = this.rows(`
       SELECT * FROM data_problems
@@ -822,7 +825,7 @@ export class Store {
     return {
       problem,
       submissions: this.submissionHistory(ref.canonicalId),
-      practices: this.practiceHistory(ref.canonicalId),
+      practices: this.practiceHistory(ref.canonicalId, input.forCoach),
       files: [],
       mirrors: sources
         .filter((row) => rowString(row.id) !== problem.id)
@@ -1069,6 +1072,7 @@ export class Store {
       ]
       let savedId: number
       if (existing) {
+        practiceChanging(this.ctx.db, existing.id)
         this.ctx.db.prepare(`
           UPDATE data_practices SET
             account = ?, platform = ?, problem_id = ?, canonical_id = ?, submission_id = ?,
@@ -1102,6 +1106,7 @@ export class Store {
       if (!existing || !this.isVisibleAccount(existing.platform, existing.account)) {
         throw new Error('练习记录不存在或无权删除')
       }
+      practiceChanging(this.ctx.db, id)
       this.ctx.db.prepare('DELETE FROM data_practices WHERE id = ?').run(id)
     })
     this.ctx.changed('data')

@@ -152,7 +152,7 @@ test('成功路径（无工具）：完整校验握手参数并返回最终消�
   assert.equal(proc.sent[0].id, 1);
   assert.equal(proc.sent[0].method, 'initialize');
   assert.deepEqual(proc.sent[0].params, {
-    clientInfo: { name: 'acm_pvp', title: 'ACM PvP', version: '0.1.1' },
+    clientInfo: { name: 'acm_pvp', title: 'ACM PvP', version: '0.2.0' },
     capabilities: { experimentalApi: true },
   });
 

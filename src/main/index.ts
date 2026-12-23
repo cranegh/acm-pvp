@@ -114,7 +114,10 @@ function launch() {
 
   const application:AppApi={
     settings:view,
-    preferences(input){settings.preferences(input);schedule();return updated()},
+    preferences(input){
+      if(input.allowCode===false && settings.allowCode)current.coach.cancel()
+      settings.preferences(input);schedule();return updated()
+    },
     updateAccount(input) {
       current.coach.cancel()
       settings.updateAccount(input)

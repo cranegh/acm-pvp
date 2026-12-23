@@ -14,9 +14,13 @@ export interface ModelRequest {
   tools?:Tool[]
   json?:boolean
   signal?:AbortSignal
+  /** Validate current permissions before every send and tool continuation. */
+  beforeStep?():void
+  onToolsUnavailable?():void
 }
 export interface Model {
   isConfigured(): boolean
+  contextTokens?(): number
   run(request:ModelRequest): Promise<string>
 }
 export interface AppContext {

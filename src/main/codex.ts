@@ -30,6 +30,7 @@ const toPrompt = (r: ModelRequest): string => {
 
 export function runCodex(request: ModelRequest, launch: () => Proc = defaultLaunch): Promise<string> {
   if (request.signal?.aborted) return Promise.reject(new Error('Codex 请求已取消'));
+  try { request.beforeStep?.(); } catch (error) { return Promise.reject(error); }
   const tools = new Map((request.tools ?? []).map((t) => [t.name, t]));
   const dynamicTools = (request.tools ?? []).map((t) => ({
     type: 'function', name: t.name, description: t.description, inputSchema: t.parameters,
@@ -66,6 +67,11 @@ export function runCodex(request: ModelRequest, launch: () => Proc = defaultLaun
     const reply = (id: unknown, text: string, success: boolean) =>
       send({ id, result: { contentItems: [{ type: 'inputText', text: text.slice(0, MAX_CHARS) }], success } });
 
+    const allowed = () => {
+      if (done) return false;
+      try { request.beforeStep?.(); return true; }
+      catch { finish('资料或授权已变化，本次回复已停止。'); return false; }
+    };
     const onTool = (id: unknown, params: Rec) => {
       if (!threadId || params.threadId !== threadId) return reply(id, '线程不匹配', false);
       const tool = typeof params.tool === 'string' ? tools.get(params.tool) : undefined;
@@ -77,8 +83,8 @@ export function runCodex(request: ModelRequest, launch: () => Proc = defaultLaun
       if (typeof rawArgs !== 'string') return reply(id, '工具参数无效', false);
       if (rawArgs.length > 8000) return reply(id, '工具参数过长', false);
       if (++calls > MAX_CALLS) return reply(id, '工具调用次数超出上限', false);
-      void Promise.resolve().then(() => tool.invoke(args)).then(
-        (res) => !done && reply(id, toText(res), true),
+      void Promise.resolve().then(() => allowed() ? tool.invoke(args) : undefined).then(
+        (res) => allowed() && reply(id, toText(res), true),
         () => !done && reply(id, '工具执行失败', false),
       );
     };
@@ -132,6 +138,7 @@ export function runCodex(request: ModelRequest, launch: () => Proc = defaultLaun
         threadId = isRec(result.thread) && typeof result.thread.id === 'string'
           ? result.thread.id : typeof result.threadId === 'string' ? result.threadId : '';
         if (!threadId) return finish('Codex 未返回有效线程 ID');
+        if (!allowed()) return;
         phase = 4;
         send({ id: 4, method: 'turn/start', params: { threadId, input: [{ type: 'text', text: toPrompt(request), text_elements: [] }] } });
       } else phase = 5;
@@ -144,6 +151,6 @@ export function runCodex(request: ModelRequest, launch: () => Proc = defaultLaun
     proc.once('exit', onExit);
     request.signal?.addEventListener('abort', onAbort, { once: true });
     rl.on('line', onLine);
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'acm_pvp', title: 'ACM PvP', version: '0.1.1' }, capabilities: { experimentalApi: true } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'acm_pvp', title: 'ACM PvP', version: '0.2.0' }, capabilities: { experimentalApi: true } } });
   });
 }

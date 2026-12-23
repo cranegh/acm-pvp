@@ -5,11 +5,12 @@ import type { Submission, Problem } from '../data/api'
 import type { AppContext } from '../shared/core'
 import type { DataApi } from '../data/api'
 import type { VPApi } from '../vp/api'
+import { ensureCoachSchema } from './schema'
 import { dialogue } from './dialogue'
-import { choose } from './recommend'
+import { choose, verifiedDraft, type TrainingDraft } from './recommend'
+import { atomic } from './privacy'
 import { analyze, epoch } from './evidence'
 import { nextReview, reviewDate } from './schedule'
-import { reflectionDetails } from './language'
 import type {
   CoachApi,
   CoachProfile,
@@ -68,6 +69,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
     );
   `)
 
+  ensureCoachSchema(ctx.db)
   const scope = (): string => coachScope(ctx)
   const notify = (): void => ctx.changed('coach')
   let activeController: AbortController | undefined
@@ -92,23 +94,23 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
 
   const profile = (_input?: Record<string, never>): CoachProfile => {
     const hidden = blindProblems(ctx)
-    const snapshot = visibleSnapshot(data.snapshot(), hidden)
+    const snapshot = visibleSnapshot(data.snapshot({forCoach:true}), hidden)
     const reviews = readReviews()
     const due = reviewRows().filter(row => !hidden.has(row.canonical_id) && row.next_due_on <= reviewDate(nowSeconds())).length
     return analyze(snapshot, vp.getVPHistory(), reviews, due).profile
   }
 
-  const problemForCanonical = (canonicalId: string, snapshot = data.snapshot()): Problem | undefined =>
+  const problemForCanonical = (canonicalId: string, snapshot = data.snapshot({forCoach:true})): Problem | undefined =>
     snapshot.problems.find(problem => problem.canonicalId === canonicalId)
 
   const reviewQueue = (_input?: Record<string, never>): ReviewQueue => {
     const today = reviewDate(nowSeconds())
     const hidden = blindProblems(ctx)
-    const snapshot = visibleSnapshot(data.snapshot(), hidden)
+    const snapshot = visibleSnapshot(data.snapshot({forCoach:true}), hidden)
     const rows = reviewRows().filter(row => !hidden.has(row.canonical_id))
     const scheduled: ScheduledReview[] = []
     for (const row of rows) {
-      const problem = problemForCanonical(row.canonical_id, snapshot) ?? data.getProblem({id:row.canonical_id}).problem
+      const problem = problemForCanonical(row.canonical_id, snapshot) ?? data.getProblem({forCoach:true,id:row.canonical_id}).problem
       if (!problem) continue
       const item: ScheduledReview = {
         problem,
@@ -150,7 +152,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
 
   function submissionIndex() {
     const map=new Map<string,Submission[]>()
-    for(const entry of data.snapshot().submissions) {
+    for(const entry of data.snapshot({forCoach:true}).submissions) {
       const list=map.get(entry.canonicalId) ?? []
       list.push(entry)
       map.set(entry.canonicalId,list)
@@ -211,6 +213,31 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
     return presentSessions(storedSessions(key, undefined, limit, offset), key)
   }
 
+  function insertSession(key: string, draft: TrainingDraft): TrainingSet {
+    const stored: StoredSet = { ...draft, createdAt: nowSeconds(), status: 'active' }
+    const insert = ctx.db.prepare('INSERT INTO coach_sets(scope, data) VALUES(?, ?)').run(key, encode(stored))
+    return { ...stored, id: Number(insert.lastInsertRowid) }
+  }
+
+  const confirmTraining: CoachApi['confirmTraining'] = ({messageId}) => {
+    if (!Number.isSafeInteger(messageId) || messageId <= 0) throw new Error('训练预览编号无效。')
+    const key = scope()
+    const id = atomic(ctx.db, () => {
+      const row = ctx.db.prepare(`SELECT thread_id,session_json,proposal_json FROM coach_messages
+        WHERE scope_key=? AND id=? AND role='assistant'`).get(key, messageId)
+      if (!row) throw new Error('找不到当前账号的训练预览。')
+      if (row.session_json) return Number(row.thread_id)
+      if (typeof row.proposal_json !== 'string') throw new Error('训练预览已失效，请重新选题。')
+      const draft = verifiedDraft(data, blindProblems(ctx), JSON.parse(row.proposal_json))
+      const session = insertSession(key, draft)
+      ctx.db.prepare('UPDATE coach_messages SET session_json=?, proposal_json=NULL WHERE scope_key=? AND id=?')
+        .run(encode({id: session.id}), key, messageId)
+      return Number(row.thread_id)
+    })
+    notify()
+    return chatApi.messages({id})
+  }
+
   const recommend: CoachApi['recommend'] = async input => {
     const key = scope()
     activeController?.abort()
@@ -218,7 +245,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
     activeController = controller
     try {
       const hidden = blindProblems(ctx)
-      const bundle = analyze(visibleSnapshot(data.snapshot(), hidden), vp.getVPHistory(), readReviews(key), reviewQueue().due)
+      const bundle = analyze(visibleSnapshot(data.snapshot({forCoach:true}), hidden), vp.getVPHistory(), readReviews(key), reviewQueue().due)
       let vpSummary: string[] = []
       try {
         vpSummary = vp.getVPHistory({ limit: 5 }).sessions.map(session => {
@@ -236,25 +263,10 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
       })
       if (controller.signal.aborted || scope() !== key) throw new Error('账号已切换或推荐已取消')
       if (result.mode === 'model') {
-        const blocked = blindProblems(ctx)
-        for (const item of result.items) {
-          const problem = data.getProblem({ id: item.id }).problem
-          if (problem.seen || blocked.has(problem.canonicalId)) {
-            throw new Error('选题期间题目记录已变化，请重新选题。')
-          }
-        }
+        try { verifiedDraft(data, blindProblems(ctx), result) }
+        catch { throw new Error('选题期间题目记录已变化，请重新选题。') }
       }
-      const createdAt = nowSeconds()
-      const draft = result as Omit<TrainingSet, 'id' | 'createdAt' | 'status'>
-      const stored: StoredSet = {
-        ...draft,
-        createdAt,
-        status: 'active',
-        items: (draft.items ?? []).map(item => ({ ...item }))
-      }
-      const insert = ctx.db.prepare('INSERT INTO coach_sets(scope, data) VALUES(?, ?)')
-        .run(key, encode(stored))
-      const session: TrainingSet = { ...stored, id: Number(insert.lastInsertRowid) }
+      const session = insertSession(key, result)
       notify()
       return presentSession(session, submissionIndex(), displayOrder(key))
     } finally {
@@ -288,7 +300,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
 
   const schedule: CoachApi['schedule'] = input => {
     const key = scope()
-    const snapshot = data.snapshot()
+    const snapshot = data.snapshot({forCoach:true})
     const canonicalId = canonicalFor(input.id)
     if (input.action === 'remove') {
       ctx.db.prepare('DELETE FROM coach_reviews WHERE scope = ? AND canonical_id = ?').run(key, canonicalId)
@@ -324,7 +336,7 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
   }
 
   const revise: CoachApi['revise'] = input => {
-    const snapshot = data.snapshot()
+    const snapshot = data.snapshot({forCoach:true})
     const practice = snapshot.practices.find(item => item.id === input.id)
     if (!practice) return null
     if (input.remove) {
@@ -333,7 +345,6 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
       return null
     }
     const text = input.text ?? practice.text
-    const details = reflectionDetails(text)
     const problemId = input.problemId ?? practice.problemId
     const changedProblem = canonicalFor(problemId) !== practice.canonicalId
     const saved = data.savePractice({
@@ -343,9 +354,9 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
       submissionId: changedProblem ? null : practice.submissionId,
       insight: practice.insight,
       mistakes: practice.mistakes,
-      assistance: input.assistance ?? (input.text===undefined ? practice.assistance : details.assistance),
-      outcome: input.text===undefined ? practice.outcome : details.outcome,
-      minutes: input.minutes !== undefined ? input.minutes : (input.text===undefined ? practice.minutes : details.minutes),
+      assistance: input.assistance ?? practice.assistance,
+      outcome: practice.outcome,
+      minutes: input.minutes !== undefined ? input.minutes : practice.minutes,
       occurredAt: practice.occurredAt
     })
     notify()
@@ -354,7 +365,6 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
 
   const chatApi = dialogue(ctx, data, vp, {
     profile,
-    recommend,
     resolveSessions
   }, scope)
 
@@ -365,17 +375,12 @@ export function createCoach(ctx: AppContext, data: DataApi, vp: VPApi): CoachApi
     updateSession,
     reviewQueue,
     schedule,
-    chat: chatApi.chat,
-    threads: chatApi.threads,
-    messages: chatApi.messages,
-    deleteThread: chatApi.deleteThread,
+    ...chatApi,
+    confirmTraining,
     cancel: input => {
       activeController?.abort()
       chatApi.cancel(input)
     },
-    revise,
-    memories: chatApi.memories,
-    saveMemory: chatApi.saveMemory,
-    deleteMemory: chatApi.deleteMemory
+    revise
   }
 }

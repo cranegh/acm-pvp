@@ -81,18 +81,19 @@ function AccountSettings({p,settings,status}:{p:Platform;settings:SettingsView;s
     {unlink&&<div className="pref-delete"><span>解除与 {account?.handle} 的绑定并清除登录信息？本机题史会保留。</span><button className="btn small" onClick={()=>setUnlink(false)}>取消</button><Action className="btn danger small" run={logout}>解除</Action></div>}
   </section>
 }
-function ModelSettings({settings,onOpenMcp}:{settings:SettingsView;onOpenMcp:()=>void}){
+function ModelSettings({settings,onOpenMcp,historyAccess,onHistoryChange}:{settings:SettingsView;onOpenMcp:()=>void;historyAccess:boolean;onHistoryChange:(enabled:boolean)=>void}){
   const [codex,setCodex]=useState(!!settings.model.codex)
   const revision=useRef(0)
   const [provider,setProvider]=useState<Provider>(settings.model.provider)
   const [url,setUrl]=useState(settings.model.url)
   const [model,setModel]=useState(settings.model.model)
+  const [contextTokens,setContextTokens]=useState(String(settings.model.contextTokens ?? ''))
   const [token,setToken]=useState('')
   const [models,setModels]=useState<string[]>([])
   const [notice,setNotice]=useState('')
   const [clear,setClear]=useState(false)
   const retained=settings.model.hasKey&&provider===settings.model.provider&&sameBase(url,settings.model.url)
-  const input:ModelUpdate={provider,url,model,codex,key:codex?undefined:token||undefined}
+  const input:ModelUpdate={provider,url,model,codex,contextTokens:contextTokens?Number(contextTokens):undefined,key:codex?undefined:token||undefined}
   function resetList(){
     revision.current++
     setModels([]);setNotice('');setClear(false)
@@ -140,6 +141,9 @@ function ModelSettings({settings,onOpenMcp}:{settings:SettingsView;onOpenMcp:()=
         </select>
       </label>}
       </>}
+      <label className="field">上下文窗口（Token，可选）<input type="number" min={8192} max={2000000} value={contextTokens}
+        placeholder={codex?'默认按 65536 估算':'默认按 32768 估算'} onChange={e=>setContextTokens(e.target.value)}/></label>
+      <small>可填写当前模型支持的总长度。教练会为工具和回复留出空间，优先保留本轮原话。</small>
       <div className="row">
         <Action className="btn primary" disabled={!codex&&(!url||!model)} run={async()=>{await api.app.saveModel(input);setToken('');resetList();toast('模型已保存','success')}}><Save size={16}/>保存配置</Action>
         <Action disabled={!codex&&(!url||!model)} run={async()=>{const current=++revision.current;setNotice('');try{const test=await api.app.testModel(input);if(current===revision.current)setNotice(test.message+' 用时 '+(test.elapsed/1000).toFixed(1)+' 秒。')}catch(err){if(current===revision.current)setNotice(friendly(err))}}}>测试对话与工具</Action>
@@ -162,6 +166,10 @@ function ModelSettings({settings,onOpenMcp}:{settings:SettingsView;onOpenMcp:()=
       <p>在线对话、讲解、选题和自动提炼长期记忆时，应用会把所需的题目、提交概况、复盘、记忆和对话内容发往你配置的服务。同步、浏览题史、使用「记卡点」模式和按题号重做原题不调用模型。</p>
       <label className="row"><input type="checkbox" checked={settings.allowCode} onChange={e=>void api.app.preferences({allowCode:e.target.checked})}/>允许在对话中选择发送关联源码</label>
       <small>开启后，每次发送前仍需确认文件。系统不会自动上传目录、快照或登录信息。</small>
+      <div className="stack">
+        <label className="row"><input type="checkbox" checked={historyAccess} onChange={e=>onHistoryChange(e.target.checked)}/>允许跨对话引用原话并自动整理长期记忆</label>
+        <small>按当前账号保存在本机。开启后，发送给模型服务的内容包括本轮输入、获准的相关片段和工具结果；自动整理请求也可能包含获准的过往原话。源码须逐次预览授权，且不进入自动整理；附带源码的对话和标记为「本轮不记」的消息始终排除。每轮最多多一次整理请求，可能产生费用。关闭后停止跨对话查原话和整理，已保存的长期记忆仍可使用。</small>
+      </div>
     </section>
   </>
 }
@@ -256,16 +264,45 @@ function General({settings}:{settings:SettingsView}){
   </>
 }
 
+type HistoryAccessInput={enabled:boolean;confirmed?:boolean}
+const setCoachHistoryAccess=(input:HistoryAccessInput)=>
+  (api.coach.setHistoryAccess as (input:HistoryAccessInput)=>Promise<void>)(input)
+
 export default function Settings({params,go}:PageProps) {
   const [section,setSection]=useState(sections.find(s=>s.id===params.section)?.id??'accounts')
   const [settings,setSettings]=useState<SettingsView>()
   const [status,setStatus]=useState<SyncStatus[]>([])
-  const rev=useRevision('app','data')
+  const [historyAccess,setHistoryAccess]=useState(false)
+  const [historyDialog,setHistoryDialog]=useState(false)
+  const [historySaving,setHistorySaving]=useState(false)
+  const rev=useRevision('app','data','coach')
   useEffect(()=>{
     let live=true
-    Promise.all([api.app.settings(),api.data.status()]).then(([s,st])=>{if(live){setSettings(s);setStatus(st)}}).catch(e=>toast(e.message,'error'))
+    Promise.all([api.app.settings(),api.data.status(),api.coach.historyAccess()])
+      .then(([s,st,history])=>{if(live){setSettings(s);setStatus(st);setHistoryAccess(history)}})
+      .catch(e=>toast(e.message,'error'))
     return ()=>{live=false}
   },[rev])
+  async function changeHistory(enabled:boolean){
+    if(enabled){setHistoryDialog(true);return}
+    setHistorySaving(true)
+    try{
+      await setCoachHistoryAccess({enabled:false})
+      setHistoryAccess(false)
+      toast('已关闭跨对话引用。','success')
+    }catch(e){toast(friendly(e),'error')}
+    finally{setHistorySaving(false)}
+  }
+  async function confirmHistory(){
+    setHistorySaving(true)
+    try{
+      await setCoachHistoryAccess({enabled:true,confirmed:true})
+      setHistoryAccess(true)
+      setHistoryDialog(false)
+      toast('已开启跨对话引用。','success')
+    }catch(e){toast(friendly(e),'error')}
+    finally{setHistorySaving(false)}
+  }
   if(!settings)return <div className="empty-state">读取设置中…</div>
   return <div className="pref">
     <div className="page-head"><h1>设置</h1><button className="btn" onClick={()=>go('home')}>回到概览</button></div>
@@ -276,10 +313,27 @@ export default function Settings({params,go}:PageProps) {
       <div className="stack">
         {['model','accounts'].includes(section)&&<div className="pref-privacy"><LockKeyhole size={16}/>{settings.vault==='system'?'凭据通过系统密钥服务加密保存在这台电脑。':'系统密钥服务不可用。本次填写的凭据仅在应用退出前有效。'}</div>}
         {section==='accounts'&&platforms.map(p=><AccountSettings key={p+settings.accounts.find(a=>a.platform===p)?.handle} p={p} settings={settings} status={status.find(s=>s.platform===p)}/>)}
-        {section==='model'&&<ModelSettings settings={settings} onOpenMcp={()=>setSection('storage')}/>}
+        {section==='model'&&<ModelSettings settings={settings} onOpenMcp={()=>setSection('storage')} historyAccess={historyAccess} onHistoryChange={enabled=>void changeHistory(enabled)}/>}
         {section==='storage'&&<Storage settings={settings} go={go}/>}
         {section==='general'&&<General settings={settings}/>}
       </div>
     </div>
+    {historyDialog&&<div className="overlay" role="presentation" onMouseDown={e=>{
+      if(e.target===e.currentTarget&&!historySaving)setHistoryDialog(false)
+    }}>
+      <section className="modal stack" role="dialog" aria-modal="true" aria-labelledby="pref-history-title">
+        <div className="between">
+          <h2 id="pref-history-title">首次开启跨对话引用</h2>
+          <button type="button" className="icon-btn" disabled={historySaving} aria-label="关闭" onClick={()=>setHistoryDialog(false)}><X size={17}/></button>
+        </div>
+        <p>开启后，教练可以在当前账号的其他对话中查找获准引用的原话。发送给模型服务的内容包括本轮输入、获准的相关片段和工具结果；自动整理请求也可能包含获准的过往原话。</p>
+        <p>源码须逐次预览授权，且不进入自动整理；附带源码的对话和标记为「本轮不记」的消息始终排除。登录凭据和整库不会随请求发送。</p>
+        <p>每轮最多多一次整理请求，可能产生额外费用。关闭后停止跨对话查原话和整理，已保存的长期记忆仍可使用。该开关按当前账号保存在本机。</p>
+        <div className="row">
+          <button type="button" className="btn ghost" disabled={historySaving} onClick={()=>setHistoryDialog(false)}>取消</button>
+          <button type="button" className="btn primary" disabled={historySaving} onClick={()=>void confirmHistory()}>{historySaving?'开启中…':'确认开启'}</button>
+        </div>
+      </section>
+    </div>}
   </div>
 }
